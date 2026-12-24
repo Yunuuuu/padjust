@@ -75,13 +75,19 @@ where
     let mut slots = collect_iter(iter)?;
     let n = resolve_n(explicit_n, slots.len())?;
     if !slots.is_empty() {
-        // Validated inputs lie in [0.0, 1.0], so `abs().to_bits()` preserves
-        // numeric order (normalizing -0.0 to +0.0); ties always produce
-        // identical adjusted p-values, making unstable sort exact.
-        slots.sort_unstable_by_key(|s| (**s).abs().to_bits());
+        sort_slots(&mut slots);
         f(&mut slots, n);
     }
     Ok(())
+}
+
+/// Outlined from `apply_sorted_iter` so `sort_unstable_by_key` is monomorphized
+/// only per float type `T` (`f32`/`f64`) instead of per `(T, I, F)`.
+fn sort_slots<T: Float>(slots: &mut [&mut T]) {
+    // Validated inputs lie in [0.0, 1.0], so `abs().to_bits()` preserves
+    // numeric order (normalizing -0.0 to +0.0); ties always produce
+    // identical adjusted p-values, making unstable sort exact.
+    slots.sort_unstable_by_key(|s| (**s).abs().to_bits());
 }
 
 fn resolve_n(explicit_n: Option<usize>, non_nan_len: usize) -> Result<usize, Error> {

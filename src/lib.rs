@@ -104,10 +104,18 @@ pub enum Method {
     QValue(Pi0),
     /// Two-stage adaptive Benjamini–Hochberg FDR procedure (Benjamini, Krieger,
     /// & Yekutieli, 2006; `statsmodels`'s `fdr_tsbh`) at nominal level [`Alpha`].
+    ///
+    /// Adjusted p-values depend on the chosen [`Alpha`] and are intended for
+    /// rejection decisions (`p_adj <= alpha.get()`) at that level rather than
+    /// reuse across different thresholds.
     TwoStageBH(Alpha),
     /// Two-stage sharpened Benjamini–Krieger–Yekutieli FDR procedure
     /// (Definition 6 of Benjamini, Krieger, & Yekutieli, 2006; `statsmodels`'s
     /// `fdr_tsbky`) at nominal level [`Alpha`].
+    ///
+    /// Adjusted p-values depend on the chosen [`Alpha`] and are intended for
+    /// rejection decisions (`p_adj <= alpha.get()`) at that level rather than
+    /// reuse across different thresholds.
     TwoStageBKY(Alpha),
     /// Šidák correction (`1 - (1 - p)^n`, Šidák, 1967) controlling the FWER
     /// under independence or non-negative dependence.

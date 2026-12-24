@@ -40,7 +40,8 @@ r_holm_sidak <- function(p, n) {
     o <- order(po)
     ro <- order(o)
     exps <- n - seq_len(lp) + 1
-    adj <- pmin(1, cummax(pmin(1, -expm1(exps * log1p(-po[o])))))
+    scaled <- ifelse(exps == 1, po[o], pmin(1, -expm1(exps * log1p(-po[o]))))
+    adj <- pmin(1, cummax(scaled))
     out[ok] <- adj[ro]
   }
   out

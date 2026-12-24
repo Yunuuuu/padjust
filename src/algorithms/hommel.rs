@@ -36,12 +36,16 @@ fn hommel_impl<T: Float>(slots: &mut [&mut T], n: usize) {
         return;
     }
 
+    let radius = (slots.len() - 1) / RADIUS_STEP;
+    hommel_with_radius(slots, n, radius);
+}
+
+fn hommel_with_radius<T: Float>(slots: &mut [&mut T], n: usize, radius: usize) {
     let lp = slots.len();
     let pad = n - lp;
 
     // Revisit near-ties in R's arithmetic order. Rows in a block share
     // the candidate interval between the two neighboring tangents.
-    let radius = (lp - 1) / RADIUS_STEP;
     let stride = 2 * radius + 1;
     let mut next_sample = radius + 1;
     let mut caps = Vec::with_capacity(lp);
@@ -229,6 +233,50 @@ mod tests {
 
         // At j = 3, the cap rounds below j * p[0] despite p[2] == 3 * p[0].
         assert_fast_matches_definition(&[0.059, 0.177, 0.177], 3);
+    }
+
+    #[test]
+    fn positive_radius_blocks_match_definition() {
+        let mut collinear = [1.0_f64; 50];
+        collinear[0] = 0.00101;
+        collinear[1..21].fill(0.021);
+        collinear[21..41].fill(0.041);
+
+        let inputs: &[(&[f64], usize)] = &[
+            (&[0.04, 0.001, 0.2], 3),
+            (&[0.015, 0.03, 0.05 * 0.75, 0.05], 4),
+            (&[0.04, 0.001, 0.2, 0.01, 0.05], 12),
+            (
+                &[0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09, 0.1],
+                10,
+            ),
+            (
+                &[
+                    0.001, 0.004, 0.01, 0.015, 0.02, 0.04, 0.05, 0.08, 0.1, 0.2, 0.5,
+                ],
+                15,
+            ),
+            (&collinear, 50),
+            (&collinear[..25], 40),
+        ];
+
+        for &(input, n) in inputs {
+            let expected = hommel_definition(input, n);
+            for radius in [1_usize, 2, 5] {
+                let mut got = input.to_vec();
+                let mut slots: Vec<&mut f64> = got.iter_mut().collect();
+                slots.sort_unstable_by_key(|s| (**s).abs().to_bits());
+                hommel_with_radius(&mut slots, n, radius);
+
+                for (i, (&g, &e)) in got.iter().zip(&expected).enumerate() {
+                    assert_eq!(
+                        g.to_bits(),
+                        e.to_bits(),
+                        "radius={radius} n={n} idx={i}: got={g:?} expected={e:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
