@@ -19,6 +19,8 @@ Multiple-testing p-value adjustment in Rust.
 | `Method::BenjaminiHochberg`  | `Method::BH`, `Method::FDR` | `"BH"` (`"fdr"`) | FDR      | $O(n \log n)$ | `no_std`        |
 | `Method::BenjaminiYekutieli` | `Method::BY`                | `"BY"`           | FDR      | $O(n \log n)$ | `no_std`        |
 | `Method::QValue(Pi0)`        | —                           | `"qvalue"`       | FDR      | $O(n \log n)$ | `no_std`        |
+| `Method::TwoStageBH(Alpha)`  | —                           | `"tsbh"`         | FDR      | $O(n \log n)$ | `no_std`        |
+| `Method::TwoStageBKY(Alpha)` | —                           | `"tsbky"`        | FDR      | $O(n \log n)$ | `no_std`        |
 | `Method::None`               | —                           | `"none"`         | —        | $O(n)$        | `no_std`        |
 
 ## Usage

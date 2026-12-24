@@ -2,7 +2,7 @@ use core::hint::black_box;
 use std::env;
 
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use padjust::{Method, Pi0};
+use padjust::{Alpha, Method, Pi0};
 
 const DEFAULT_SIZES: &[usize] = &[100, 1_000, 10_000, 100_000];
 
@@ -54,6 +54,8 @@ fn bench_padjust(c: &mut Criterion) {
         Method::BH,
         Method::BY,
         Method::QValue(Pi0::default()),
+        Method::TwoStageBH(Alpha::default()),
+        Method::TwoStageBKY(Alpha::default()),
     ];
 
     let mut group = c.benchmark_group("padjust");

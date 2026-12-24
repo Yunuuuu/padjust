@@ -3,7 +3,7 @@
 
 use std::process::Command;
 
-use padjust::{Method, Pi0};
+use padjust::{Alpha, Method, Pi0};
 
 const R_SCRIPT: &str = r#"
 suppressPackageStartupMessages(library(qvalue))
@@ -67,10 +67,25 @@ r_qvalue <- function(p, n, mode) {
   out
 }
 
+r_twostage <- function(p, n, alpha, bky) {
+  out <- p
+  ok <- !is.na(p)
+  lp <- sum(ok)
+  if (lp == 0) return(out)
+  fact <- if (bky) 1 + alpha else 1
+  alpha_prime <- alpha / fact
+  bh <- p.adjust(p, method = "BH", n = n)
+  r1 <- sum(bh[ok] <= alpha_prime)
+  scale <- if (r1 == 0 || r1 == n) fact else fact * ((n - r1) / n)
+  out[ok] <- pmin(1, scale * bh[ok])
+  out
+}
+
 padjust_methods <- c("bonferroni", "holm", "hochberg", "hommel", "BH", "BY", "none")
 extra_methods <- c(
   "sidak", "holm-sidak",
-  "qvalue-bootstrap", "qvalue-smoother", "qvalue-lambda05", "qvalue-fixed06"
+  "qvalue-bootstrap", "qvalue-smoother", "qvalue-lambda05", "qvalue-fixed06",
+  "tsbh", "tsbky"
 )
 
 fmt <- function(x) paste(sprintf("%.17g", x), collapse=",")
@@ -87,7 +102,9 @@ for (c in cases) {
       "qvalue-bootstrap" = r_qvalue(c$p, c$n, "bootstrap"),
       "qvalue-smoother" = r_qvalue(c$p, c$n, "smoother"),
       "qvalue-lambda05" = r_qvalue(c$p, c$n, "lambda05"),
-      "qvalue-fixed06" = r_qvalue(c$p, c$n, "fixed06")
+      "qvalue-fixed06" = r_qvalue(c$p, c$n, "fixed06"),
+      "tsbh" = r_twostage(c$p, c$n, 0.05, FALSE),
+      "tsbky" = r_twostage(c$p, c$n, 0.05, TRUE)
     )
     if (!is.null(res)) {
       cat(sprintf("CASE|%s|%s|%d|%s|%s\n", c$name, m, c$n, fmt(c$p), fmt(res)))
@@ -115,6 +132,8 @@ fn parse_test_method(label: &str) -> Method {
         "qvalue-smoother" => Method::QValue(Pi0::smoother()),
         "qvalue-lambda05" => Method::QValue(Pi0::lambda(0.5).expect("valid lambda")),
         "qvalue-fixed06" => Method::QValue(Pi0::fixed(0.6).expect("valid pi0")),
+        "tsbh" => Method::TwoStageBH(Alpha::default()),
+        "tsbky" => Method::TwoStageBKY(Alpha::default()),
         other => other
             .parse::<Method>()
             .unwrap_or_else(|e| panic!("unexpected test method {other:?}: {e}")),
@@ -177,13 +196,13 @@ fn live_differential_parity_with_r() {
         checked_cases += 1;
     }
 
-    // 9 cases x 13 methods minus 6 skipped grid checks (3 cases with max(p) < 0.95).
+    // 9 cases x 15 methods minus 6 skipped grid checks (3 cases with max(p) < 0.95).
     #[cfg(feature = "std")]
-    assert_eq!(checked_cases, 9 * 13 - 6, "unexpected checked case count");
+    assert_eq!(checked_cases, 9 * 15 - 6, "unexpected checked case count");
     #[cfg(not(feature = "std"))]
     assert_eq!(
         checked_cases,
-        9 * 11 - 6,
+        9 * 13 - 6,
         "unexpected no_std checked case count"
     );
 }

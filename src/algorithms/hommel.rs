@@ -12,6 +12,9 @@ use super::{clamp_one, max_non_nan};
 /// and space via Meijer, Krebs, & Goeman (2019), handling `n > lp` without
 /// materializing the `n - lp` implicit trailing ones.
 pub(crate) fn hommel<T: Float>(slots: &mut [&mut T], n: usize) {
+    if n <= 1 {
+        return;
+    }
     if n == 2 {
         super::hochberg(slots, n);
         return;

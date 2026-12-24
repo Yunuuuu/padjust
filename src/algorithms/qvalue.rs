@@ -12,6 +12,18 @@ use super::min_non_nan;
 /// guaranteed valid. When a data-driven estimator yields `pi0 <= 0.0` (for
 /// example when all observed p-values fall below the tuning threshold), it
 /// falls back conservatively to `1.0` (standard Benjamini–Hochberg).
+///
+/// # Examples
+///
+/// ```
+/// use padjust::{Method, Pi0};
+///
+/// # fn main() -> Result<(), padjust::Error> {
+/// let mut p = [0.001_f64, 0.01, 0.04, 0.8];
+/// Method::QValue(Pi0::lambda(0.5)?).adjust(&mut p)?;
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Debug, Clone, Copy)]
 pub struct Pi0(Pi0Kind);
 
@@ -72,11 +84,6 @@ impl Pi0 {
         } else {
             Err(Error::InvalidPi0 { value: pi0 })
         }
-    }
-
-    #[inline]
-    pub(crate) const fn is_fixed(self) -> bool {
-        matches!(self.0, Pi0Kind::Fixed(_))
     }
 }
 
@@ -223,6 +230,9 @@ fn estimate_pi0<T: Float>(sorted: &[&mut T], n: usize, mode: Pi0) -> f64 {
 }
 
 pub(crate) fn qvalue<T: Float>(slots: &mut [&mut T], n: usize, mode: Pi0) {
+    if n <= 1 && !matches!(mode.0, Pi0Kind::Fixed(_)) {
+        return;
+    }
     let pi0 = estimate_pi0(slots, n, mode);
     let pi0_t = T::from_f64(pi0);
     let qn = pi0_t * T::from_usize(n);

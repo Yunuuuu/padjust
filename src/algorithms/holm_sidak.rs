@@ -3,6 +3,9 @@ use crate::Float;
 use super::{max_non_nan, sidak_scale};
 
 pub(crate) fn holm_sidak<T: Float>(slots: &mut [&mut T], n: usize) {
+    if n <= 1 {
+        return;
+    }
     // Holm–Šidák: adj_(k) = min(1, max_{r <= k} (1 - (1 - p_(r))^(n - r + 1)))
     let mut running_max = T::ZERO;
     for (step, slot) in slots.iter_mut().enumerate() {

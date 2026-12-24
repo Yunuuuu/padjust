@@ -9,6 +9,7 @@ mod hommel;
 mod qvalue;
 #[cfg(feature = "std")]
 mod sidak;
+mod two_stage;
 
 pub(crate) use benjamini_hochberg::benjamini_hochberg;
 pub(crate) use benjamini_yekutieli::benjamini_yekutieli;
@@ -22,6 +23,8 @@ pub use qvalue::Pi0;
 pub(crate) use qvalue::qvalue;
 #[cfg(feature = "std")]
 pub(crate) use sidak::{sidak, sidak_iter};
+pub use two_stage::Alpha;
+pub(crate) use two_stage::{two_stage_bh, two_stage_bky};
 
 use crate::Float;
 
