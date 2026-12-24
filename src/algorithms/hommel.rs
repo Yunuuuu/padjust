@@ -1,4 +1,3 @@
-use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::{Error, Float};
@@ -34,24 +33,24 @@ fn hommel_impl<T: Float>(slots: &mut [&mut T], n: usize) {
 
     // Store `(y_opt, denom)` un-divided for `j = pad + 1 + idx` so we can
     // evaluate `(j * y_opt) / denom` in R's order without subnormal underflow.
-    let mut opt_high: Vec<(T, usize)> = Vec::with_capacity(lp);
+    let mut opt_high: Vec<(f64, usize)> = Vec::with_capacity(lp);
 
     // Lower convex hull of `(k, p_k)` stored in decreasing `x` order inside
     // `hull[head..]`: push smaller `x` at the back, advance `head` to drop
     // dominated larger `x`.
-    let mut hull: Vec<(usize, T)> = Vec::with_capacity(lp.min(256) + 2);
+    let mut hull: Vec<(usize, f64)> = Vec::with_capacity(lp.min(256) + 2);
     let mut head = 0_usize;
 
     if pad > 0 {
         // Among implicit trailing `(lp + 1, 1.0)..=(n, 1.0)`, only `(n, 1.0)`
         // can minimize slope from `(m, 0)` for `m < lp`.
-        hull.push((n, T::ONE));
+        hull.push((n, 1.0_f64));
     }
 
     for idx in 0..lp {
         let m = lp - 1 - idx;
         let x_new = m + 1;
-        let y_new = *slots[m];
+        let y_new: f64 = (*slots[m]).into();
 
         // Compact once the active hull shrinks to one vertex to stay L1-hot.
         if head >= 64 && hull.len() - head == 1 {
@@ -65,8 +64,8 @@ fn hommel_impl<T: Float>(slots: &mut [&mut T], n: usize) {
             let len = hull.len();
             let (x_a, y_a) = hull[len - 1];
             let (x_b, y_b) = hull[len - 2];
-            let lhs = (y_a - y_new) * T::from_usize(x_b - x_a);
-            let rhs = (y_b - y_a) * T::from_usize(x_a - x_new);
+            let lhs = (y_a - y_new) * (x_b - x_a) as f64;
+            let rhs = (y_b - y_a) * (x_a - x_new) as f64;
             if lhs >= rhs {
                 hull.pop();
             } else {
@@ -79,8 +78,8 @@ fn hommel_impl<T: Float>(slots: &mut [&mut T], n: usize) {
         while hull.len() - head >= 2 {
             let (x_back, y_back) = hull[head];
             let (x_prev, y_prev) = hull[head + 1];
-            let lhs = y_back * T::from_usize(x_prev - m);
-            let rhs = y_prev * T::from_usize(x_back - m);
+            let lhs = y_back * (x_prev - m) as f64;
+            let rhs = y_prev * (x_back - m) as f64;
             if lhs >= rhs {
                 head += 1;
             } else {
@@ -92,46 +91,27 @@ fn hommel_impl<T: Float>(slots: &mut [&mut T], n: usize) {
         opt_high.push((y_opt, x_opt - m));
     }
 
-    let mut suffix_max = vec![T::ZERO; lp + 1];
-    let mut running_suffix = T::ZERO;
-    for idx in (0..lp).rev() {
-        let j = T::from_usize(pad + 1 + idx);
-        let (y_opt, denom) = opt_high[idx];
-        let jc = (j * y_opt) / T::from_usize(denom);
-        running_suffix = max_non_nan(running_suffix, jc);
-        suffix_max[idx] = running_suffix;
-    }
-
-    // Two-pointer sweep: `c_j` is non-increasing, so the split `y_opt >= val * denom`
-    // moves monotonically left as `val` increases.
-    let mut ptr = lp;
-    let pad_f = T::from_usize(pad);
+    let mut suffix_start = lp;
+    let mut suffix_max = 0.0_f64;
     for slot in slots.iter_mut() {
-        let val = **slot;
-        while ptr > 0 {
-            let (y_opt, denom) = opt_high[ptr - 1];
-            if y_opt < val * T::from_usize(denom) {
-                ptr -= 1;
-            } else {
+        let val: f64 = (**slot).into();
+        while suffix_start > 0 {
+            let (y_opt, denom) = opt_high[suffix_start - 1];
+            if y_opt >= val * denom as f64 {
                 break;
             }
+            let j = (pad + suffix_start) as f64;
+            suffix_max = max_non_nan(suffix_max, (j * y_opt) / denom as f64);
+            suffix_start -= 1;
         }
-
-        let adjusted = if ptr > 0 {
-            let j_star = T::from_usize(pad + ptr);
-            max_non_nan(j_star * val, suffix_max[ptr])
-        } else {
-            // For `j <= pad`, `c_j = 1/j` gives closed-form max `min(pad * val, 1.0)`.
-            max_non_nan(clamp_one(pad_f * val), suffix_max[0])
-        };
-
-        // Guard against 1-ULP overshoot above 1.0.
-        **slot = clamp_one(adjusted);
+        let adjusted = max_non_nan((pad + suffix_start) as f64 * val, suffix_max);
+        **slot = T::from_f64(clamp_one(adjusted));
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec;
     use proptest::prelude::*;
 
     use super::*;
@@ -225,7 +205,6 @@ mod tests {
     fn n_equals_two_delegates_to_hochberg_and_pad_branch_matches() {
         assert_fast_matches_definition(&[0.02, 0.04], 2);
         assert_fast_matches_definition(&[0.02], 2);
-        // Triggers `ptr == 0` branch (`val > c_{pad + 1}`).
         assert_fast_matches_definition(&[0.6, 0.9], 5);
         assert_fast_matches_definition(&[0.2, 0.8], 4);
     }

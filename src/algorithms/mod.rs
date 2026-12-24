@@ -221,8 +221,8 @@ where
     clippy::inline_always,
     reason = "single-instruction hot-loop scalar helper internal to algorithms"
 )]
-fn clamp_one<T: Float>(x: T) -> T {
-    if x < T::ONE { x } else { T::ONE }
+fn clamp_one(x: f64) -> f64 {
+    if x < 1.0 { x } else { 1.0 }
 }
 
 #[inline(always)]
@@ -230,7 +230,7 @@ fn clamp_one<T: Float>(x: T) -> T {
     clippy::inline_always,
     reason = "single-instruction hot-loop scalar helper internal to algorithms"
 )]
-fn min_non_nan<T: Float>(a: T, b: T) -> T {
+fn min_non_nan(a: f64, b: f64) -> f64 {
     if a < b { a } else { b }
 }
 
@@ -239,7 +239,7 @@ fn min_non_nan<T: Float>(a: T, b: T) -> T {
     clippy::inline_always,
     reason = "single-instruction hot-loop scalar helper internal to algorithms"
 )]
-fn max_non_nan<T: Float>(a: T, b: T) -> T {
+fn max_non_nan(a: f64, b: f64) -> f64 {
     if a > b { a } else { b }
 }
 
@@ -251,6 +251,6 @@ fn max_non_nan<T: Float>(a: T, b: T) -> T {
     clippy::inline_always,
     reason = "hot-loop scalar helper internal to Sidak and Holm-Sidak"
 )]
-fn sidak_scale<T: Float>(p: T, exp: T) -> T {
+fn sidak_scale(p: f64, exp: f64) -> f64 {
     clamp_one(-((-p).ln_1p() * exp).exp_m1())
 }

@@ -16,15 +16,15 @@ where
 
 fn sidak_elementwise_impl<T: Float>(p: &mut [T], n: usize, non_nan_len: usize) {
     // Šidák (1967): adj_i = 1 - (1 - p_i)^n
-    let nf = T::from_usize(n);
+    let nf = n as f64;
     if non_nan_len == p.len() {
         for x in p.iter_mut() {
-            *x = sidak_scale(*x, nf);
+            *x = T::from_f64(sidak_scale((*x).into(), nf));
         }
     } else {
         for x in p.iter_mut() {
             if !x.is_nan() {
-                *x = sidak_scale(*x, nf);
+                *x = T::from_f64(sidak_scale((*x).into(), nf));
             }
         }
     }
@@ -32,9 +32,9 @@ fn sidak_elementwise_impl<T: Float>(p: &mut [T], n: usize, non_nan_len: usize) {
 
 fn sidak_impl<T: Float>(slots: &mut [&mut T], n: usize) {
     // Šidák (1967): adj_i = 1 - (1 - p_i)^n
-    let nf = T::from_usize(n);
+    let nf = n as f64;
     for slot in slots.iter_mut() {
-        **slot = sidak_scale(**slot, nf);
+        **slot = T::from_f64(sidak_scale((**slot).into(), nf));
     }
 }
 

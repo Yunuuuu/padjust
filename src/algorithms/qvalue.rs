@@ -261,17 +261,17 @@ fn qvalue_impl<T: Float>(slots: &mut [&mut T], n: usize, mode: Pi0) {
         return;
     }
     let pi0 = estimate_pi0(slots, n, mode);
-    let pi0_t = T::from_f64(pi0);
-    let nf = T::from_usize(n);
+    let nf = n as f64;
 
     let lp = slots.len();
     // Match Bioconductor `qvalue::qvalue`:
     // `pi0 * pmin(1, cummin(p * n / rank))` in descending order.
-    let mut running_min = T::ONE;
+    let mut running_min = 1.0_f64;
     for (step, slot) in slots.iter_mut().rev().enumerate() {
-        let rank = T::from_usize(lp - step);
-        running_min = min_non_nan(running_min, (**slot * nf) / rank);
-        **slot = pi0_t * running_min;
+        let rank = (lp - step) as f64;
+        let p: f64 = (**slot).into();
+        running_min = min_non_nan(running_min, (p * nf) / rank);
+        **slot = T::from_f64(pi0 * running_min);
     }
 }
 

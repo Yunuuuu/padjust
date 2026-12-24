@@ -4,6 +4,7 @@ Multiple-testing p-value adjustment in Rust.
 
 - **`no_std` compatible**.
 - **In-place API**: `Method::adjust` / `Method::adjust_with_n` operate on contiguous `&mut [T]` slices (`f32` or `f64`, zero allocation for non-ranking methods); `Method::adjust_iter` / `Method::adjust_iter_with_n` accept any `IntoIterator<Item = &mut T>`.
+- **Precision**: All corrections use `f64` arithmetic. For `f32` inputs, results are rounded to `f32` only on write-back.
 - **R parity**: methods shared with R's `stats::p.adjust` match its results and `NaN` handling.
 
 ## Methods

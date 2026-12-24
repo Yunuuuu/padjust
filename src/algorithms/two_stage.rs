@@ -4,7 +4,7 @@ use core::hash::{Hash, Hasher};
 
 use crate::{Error, Float};
 
-use super::{apply_sorted_iter, min_non_nan};
+use super::{apply_sorted_iter, clamp_one, min_non_nan};
 
 /// Validated nominal FDR significance level `alpha` in `(0.0, 1.0)` used by
 /// two-stage adaptive FDR procedures ([`Method::TwoStageBH`](crate::Method::TwoStageBH)
@@ -125,44 +125,31 @@ fn two_stage_impl<T: Float>(slots: &mut [&mut T], n: usize, alpha: Alpha, bky: b
     let fact = if bky { 1.0 + a } else { 1.0 };
     let alpha_prime = a / fact;
 
-    // Stage 1: standard BH step-up at level `alpha_prime` to count rejections
-    // `r1`. Match `statsmodels`'s `fdrcorrection` / `fdrcorrection_twostage`:
-    // compare raw p-values against `(rank / n) * alpha_prime` in `f64`, and
-    // compute BH values as `min(1, cummin_rev(p / (rank / n)))`.
-    let lp = slots.len();
-    let nf = T::from_usize(n);
-    let nf64 = n as f64;
-    let mut running_min = T::ONE;
-    let mut r1 = 0_usize;
-    for (step, slot) in slots.iter_mut().rev().enumerate() {
-        let rank_usize = lp - step;
-        let raw_p = **slot;
-        let ecdffactor_f64 = (rank_usize as f64) / nf64;
-        if r1 == 0 && raw_p.into() <= ecdffactor_f64 * alpha_prime {
-            r1 = rank_usize;
-        }
-        let ecdffactor = T::from_usize(rank_usize) / nf;
-        running_min = min_non_nan(running_min, raw_p / ecdffactor);
-        **slot = running_min;
-    }
+    let nf = n as f64;
+    let first_stage_rejections = slots
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(i, slot)| {
+            let rank = i + 1;
+            let p: f64 = (**slot).into();
+            (p <= (rank as f64 / nf) * alpha_prime).then_some(rank)
+        })
+        .unwrap_or(0);
 
-    // Stage 2: scale BH adjusted values by `(n - r1) / n` (if 0 < r1 < n) and
-    // then separately by `1 + alpha` for BKY (matching statsmodels's sequential
-    // multiplication order), clamping to 1.0.
-    let m0_ratio = (r1 > 0 && r1 < n).then(|| T::from_f64(((n - r1) as f64) / nf64));
-    let bky_fact = bky.then(|| T::from_f64(fact));
-
-    if m0_ratio.is_some() || bky_fact.is_some() {
-        for slot in slots.iter_mut() {
-            let mut val = **slot;
-            if let Some(ratio) = m0_ratio {
-                val = val * ratio;
-            }
-            if let Some(f) = bky_fact {
-                val = min_non_nan(T::ONE, val * f);
-            }
-            **slot = val;
-        }
+    let scale = if (1..n).contains(&first_stage_rejections) {
+        (n - first_stage_rejections) as f64 / nf
+    } else {
+        1.0
+    };
+    let mut running_min = 1.0_f64;
+    for (i, slot) in slots.iter_mut().enumerate().rev() {
+        let p: f64 = (**slot).into();
+        let fraction = (i + 1) as f64 / nf;
+        running_min = min_non_nan(running_min, p / fraction);
+        // Preserve the multiplication order of statsmodels' fdrcorrection_twostage.
+        let adjusted = clamp_one((running_min * scale) * fact);
+        **slot = T::from_f64(adjusted);
     }
 }
 

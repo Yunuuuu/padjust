@@ -21,15 +21,16 @@ fn benjamini_yekutieli_impl<T: Float>(slots: &mut [&mut T], n: usize) {
         comp += (sum - next) + term;
         sum = next;
     }
-    let qn = T::from_f64((sum + comp) * (n as f64));
+    let qn = (sum + comp) * (n as f64);
 
     let lp = slots.len();
-    let mut running_min = T::ONE;
+    let mut running_min = 1.0_f64;
     for (step, slot) in slots.iter_mut().rev().enumerate() {
         // Benjamini & Yekutieli (2001): adj_(k) = min(1, min_{r >= k} (H_n * n / r) * p_(r))
-        let rank = T::from_usize(lp - step);
-        running_min = min_non_nan(running_min, (qn / rank) * **slot);
-        **slot = running_min;
+        let rank = (lp - step) as f64;
+        let p: f64 = (**slot).into();
+        running_min = min_non_nan(running_min, (qn / rank) * p);
+        **slot = T::from_f64(running_min);
     }
 }
 

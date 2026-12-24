@@ -16,15 +16,17 @@ where
 
 fn bonferroni_elementwise_impl<T: Float>(p: &mut [T], n: usize, non_nan_len: usize) {
     // adj_i = min(1, n * p_i)
-    let nf = T::from_usize(n);
+    let nf = n as f64;
     if non_nan_len == p.len() {
         for x in p.iter_mut() {
-            *x = clamp_one(nf * *x);
+            let value: f64 = (*x).into();
+            *x = T::from_f64(clamp_one(nf * value));
         }
     } else {
         for x in p.iter_mut() {
             if !x.is_nan() {
-                *x = clamp_one(nf * *x);
+                let value: f64 = (*x).into();
+                *x = T::from_f64(clamp_one(nf * value));
             }
         }
     }
@@ -32,9 +34,10 @@ fn bonferroni_elementwise_impl<T: Float>(p: &mut [T], n: usize, non_nan_len: usi
 
 fn bonferroni_impl<T: Float>(slots: &mut [&mut T], n: usize) {
     // adj_i = min(1, n * p_i)
-    let nf = T::from_usize(n);
+    let nf = n as f64;
     for slot in slots.iter_mut() {
-        **slot = clamp_one(nf * **slot);
+        let p: f64 = (**slot).into();
+        **slot = T::from_f64(clamp_one(nf * p));
     }
 }
 

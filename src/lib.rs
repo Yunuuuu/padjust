@@ -7,6 +7,8 @@
 //!   on contiguous slices (`&mut [f64]`, `&mut [f32]`, `&mut Vec<T>`,
 //!   `&mut [T; N]`); [`Method::adjust_iter`] and [`Method::adjust_iter_with_n`]
 //!   accept any `IntoIterator<Item = &mut T>` where `T: Float`.
+//! - **Precision**: All corrections use `f64` arithmetic. For `f32` inputs,
+//!   results are rounded to `f32` only on write-back.
 //! - **`NaN` handling**: `NaN` values are left untouched and excluded from
 //!   adjustment. When `n` is omitted, it defaults to the number of **non-`NaN`**
 //!   values (matching R's `n = length(p)` after filtering `!is.na(p)`).
@@ -1225,7 +1227,7 @@ mod tests {
         }
 
         #[test]
-        fn f32_matches_f64_within_precision(
+        fn f32_matches_f64_rounded_once(
             p in pvalues_with_nans_f32(48),
             extra_n in 0_usize..=20,
         ) {
@@ -1241,17 +1243,10 @@ mod tests {
                 method.adjust_with_n(&mut want64, n).expect("valid f64");
 
                 for (i, (&g, &w)) in got32.iter().zip(want64.iter()).enumerate() {
-                    if w.is_nan() {
-                        prop_assert!(g.is_nan(), "method={method} idx={i}: expected NaN");
-                    } else {
-                        let diff = (f64::from(g) - w).abs();
-                        let tol = 1e-6_f64.max(w * 1e-5);
-                        prop_assert!(
-                            diff <= tol,
-                            "method={method} idx={i}: got {g:?}, want {w:?}, diff {diff:.3e}"
-                        );
-                        prop_assert!((0.0_f32..=1.0_f32).contains(&g));
-                    }
+                    #[expect(clippy::cast_possible_truncation, reason = "round the f64 result once")]
+                    let want = if p[i].is_nan() { p[i] } else { w as f32 };
+                    prop_assert_eq!(g.to_bits(), want.to_bits(), "method={} idx={}", method, i);
+                    prop_assert!(p[i].is_nan() || (0.0..=1.0).contains(&g));
                 }
             }
         }
@@ -1264,9 +1259,39 @@ mod tests {
             1 => Just(0.0_f32),
             1 => Just(-0.0_f32),
             1 => Just(1.0_f32),
-            2 => Just(f32::NAN),
+            2 => (0x7f80_0001_u32..=0x7fff_ffff).prop_map(f32::from_bits),
         ];
         prop::collection::vec(elem, 0..=max_len)
+    }
+
+    #[test]
+    fn f32_bh_rounds_to_the_significance_threshold() {
+        let mut p = [0.001_f32, 0.01, 0.0375, 0.2];
+        Method::BH.adjust(&mut p).expect("valid f32");
+        assert_eq!(p[2].to_bits(), 0.05_f32.to_bits());
+    }
+
+    #[test]
+    fn f32_adjustment_uses_n_beyond_f32_integer_precision() {
+        let n = (1 << 24) + 1;
+        let raw = 3.0_f32 * 2.0_f32.powi(-28);
+        for method in [Method::Bonferroni, Method::Holm, Method::Hochberg] {
+            let mut p = [raw];
+            method.adjust_with_n(&mut p, n).expect("valid f32");
+            assert_eq!(p[0].to_bits(), 0.187_500_01_f32.to_bits(), "{method}");
+        }
+    }
+
+    #[test]
+    fn f32_two_stage_rounds_only_after_scaling() {
+        for (method, expected) in [
+            (Method::TwoStageBH(Alpha::DEFAULT), 0.005_000_000_4_f32),
+            (Method::TwoStageBKY(Alpha::DEFAULT), 0.005_250_000_4_f32),
+        ] {
+            let mut p = [0.001_f32];
+            method.adjust_iter_with_n(&mut p, 6).expect("valid f32");
+            assert_eq!(p[0].to_bits(), expected.to_bits(), "{method}");
+        }
     }
 
     #[test]
@@ -1276,8 +1301,10 @@ mod tests {
         }
 
         let mut values = [
-            PValue32 { p: 0.04 },
-            PValue32 { p: f32::NAN },
+            PValue32 { p: 0.0375 },
+            PValue32 {
+                p: f32::from_bits(0xffc0_1234),
+            },
             PValue32 { p: 0.001 },
             PValue32 { p: 0.2 },
             PValue32 { p: 0.01 },
@@ -1285,11 +1312,11 @@ mod tests {
         Method::BH
             .adjust_iter(values.iter_mut().map(|v| &mut v.p))
             .expect("valid f32");
-        assert!((values[0].p - 0.053_333_335_f32).abs() <= f32::EPSILON);
-        assert!(values[1].p.is_nan());
-        assert!((values[2].p - 0.004_f32).abs() <= f32::EPSILON);
-        assert!((values[3].p - 0.2_f32).abs() <= f32::EPSILON);
-        assert!((values[4].p - 0.02_f32).abs() <= f32::EPSILON);
+        assert_eq!(values[0].p.to_bits(), 0.05_f32.to_bits());
+        assert_eq!(values[1].p.to_bits(), 0xffc0_1234);
+        assert_eq!(values[2].p.to_bits(), 0.004_f32.to_bits());
+        assert_eq!(values[3].p.to_bits(), 0.2_f32.to_bits());
+        assert_eq!(values[4].p.to_bits(), 0.02_f32.to_bits());
 
         // Invalid f32 values fail atomically with lossless f64 value in Error.
         for bad in [

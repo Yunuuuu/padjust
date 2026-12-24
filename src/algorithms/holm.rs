@@ -12,11 +12,12 @@ where
 
 fn holm_impl<T: Float>(slots: &mut [&mut T], n: usize) {
     // Holm (1979): adj_(k) = min(1, max_{r <= k} (n - r + 1) * p_(r))
-    let mut running_max = T::ZERO;
+    let mut running_max = 0.0_f64;
     for (step, slot) in slots.iter_mut().enumerate() {
-        let factor = T::from_usize(n - step);
-        running_max = max_non_nan(running_max, factor * **slot);
-        **slot = clamp_one(running_max);
+        let factor = (n - step) as f64;
+        let p: f64 = (**slot).into();
+        running_max = max_non_nan(running_max, factor * p);
+        **slot = T::from_f64(clamp_one(running_max));
     }
 }
 

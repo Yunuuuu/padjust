@@ -12,13 +12,14 @@ where
 
 fn benjamini_hochberg_impl<T: Float>(slots: &mut [&mut T], n: usize) {
     let lp = slots.len();
-    let nf = T::from_usize(n);
-    let mut running_min = T::ONE;
+    let nf = n as f64;
+    let mut running_min = 1.0_f64;
     for (step, slot) in slots.iter_mut().rev().enumerate() {
         // Benjamini & Hochberg (1995): adj_(k) = min(1, min_{r >= k} (n / r) * p_(r))
-        let rank = T::from_usize(lp - step);
-        running_min = min_non_nan(running_min, (nf / rank) * **slot);
-        **slot = running_min;
+        let rank = (lp - step) as f64;
+        let p: f64 = (**slot).into();
+        running_min = min_non_nan(running_min, (nf / rank) * p);
+        **slot = T::from_f64(running_min);
     }
 }
 

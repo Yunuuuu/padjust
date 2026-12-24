@@ -15,11 +15,11 @@ fn holm_sidak_impl<T: Float>(slots: &mut [&mut T], n: usize) {
         return;
     }
     // Holm–Šidák: adj_(k) = min(1, max_{r <= k} (1 - (1 - p_(r))^(n - r + 1)))
-    let mut running_max = T::ZERO;
+    let mut running_max = 0.0_f64;
     for (step, slot) in slots.iter_mut().enumerate() {
-        let exp = T::from_usize(n - step);
-        running_max = max_non_nan(running_max, sidak_scale(**slot, exp));
-        **slot = running_max;
+        let exp = (n - step) as f64;
+        running_max = max_non_nan(running_max, sidak_scale((**slot).into(), exp));
+        **slot = T::from_f64(running_max);
     }
 }
 
