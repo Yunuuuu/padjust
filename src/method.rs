@@ -68,6 +68,7 @@ impl Method {
     /// assert_eq!(Method::FDR.as_str(), "BH");
     /// assert_eq!(Method::Holm.as_str(), "holm");
     /// ```
+    #[inline]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -147,6 +148,7 @@ impl Method {
         self.dispatch(p.into_iter(), Some(n))
     }
 
+    #[inline]
     fn dispatch<'a, I>(self, iter: I, explicit_n: Option<usize>) -> Result<(), Error>
     where
         I: Iterator<Item = &'a mut f64>,
@@ -254,6 +256,7 @@ where
 }
 
 impl fmt::Display for Method {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }

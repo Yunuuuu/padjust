@@ -97,6 +97,7 @@ pub use crate::method::Method;
 /// # Ok(())
 /// # }
 /// ```
+#[inline]
 pub fn adjust<'a, I>(p: I, method: Method) -> Result<(), Error>
 where
     I: IntoIterator<Item = &'a mut f64>,
@@ -131,6 +132,7 @@ where
 /// # Ok(())
 /// # }
 /// ```
+#[inline]
 pub fn adjust_with_n<'a, I>(p: I, method: Method, n: usize) -> Result<(), Error>
 where
     I: IntoIterator<Item = &'a mut f64>,
