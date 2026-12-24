@@ -290,62 +290,160 @@ mod tests {
 
     fn run_qvalue(input: &[f64], n: usize, mode: Pi0) -> Vec<f64> {
         let mut buf = input.to_vec();
-        let mut slots: Vec<&mut f64> = buf.iter_mut().collect();
-        slots.sort_unstable_by_key(|s| (**s).abs().to_bits());
-        qvalue_impl(&mut slots, n, mode);
+        qvalue(buf.iter_mut(), Some(n), mode).expect("valid p-values");
         buf
     }
 
     #[test]
-    fn fixed_pi0_and_lambda_match_analytical_values() {
-        // A fixed pi0 of 1 gives the BH formula up to rounding.
+    fn pi0_lambda_rejects_out_of_range_values() {
+        for bad in [-0.1, 1.0, 1.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let err = Pi0::lambda(bad).expect_err("invalid lambda");
+            assert!(matches!(err, Error::InvalidLambda { .. }));
+        }
+    }
+
+    #[test]
+    fn pi0_fixed_rejects_out_of_range_values() {
+        for bad in [0.0, -0.5, 1.0 + f64::EPSILON, f64::NAN, f64::INFINITY] {
+            let err = Pi0::fixed(bad).expect_err("invalid pi0");
+            assert!(matches!(err, Error::InvalidPi0 { .. }));
+        }
+    }
+
+    #[test]
+    fn pi0_lambda_normalizes_negative_zero_and_defaults_to_bootstrap() {
+        assert_eq!(
+            Pi0::lambda(-0.0).expect("valid"),
+            Pi0::lambda(0.0).expect("valid")
+        );
+        assert_eq!(Pi0::default(), Pi0::bootstrap());
+    }
+
+    #[test]
+    fn qvalue_fixed_pi0_scales_and_caps_at_pi0() {
         let p = [0.005, 0.03, 0.035, 0.04];
+
         let got_one = run_qvalue(&p, 4, Pi0::fixed(1.0).expect("valid"));
-        let want_bh = [0.02, 0.04, 0.04, 0.04];
-        for (g, w) in got_one.iter().zip(want_bh) {
+        for (g, w) in got_one.iter().zip([0.02, 0.04, 0.04, 0.04]) {
             assert!((g - w).abs() <= 1e-15, "got {g}, want {w}");
         }
 
-        // pi0 = 0.5 scales BH by 0.5 and caps at pi0.
         let got_half = run_qvalue(&p, 4, Pi0::fixed(0.5).expect("valid"));
         for (g, w) in got_half.iter().zip([0.01, 0.02, 0.02, 0.02]) {
             assert!((g - w).abs() <= 1e-15, "got {g}, want {w}");
         }
 
-        // n > lp: implicit trailing ones cap q-values at pi0.
         let padded = run_qvalue(&[0.04, 0.5], 6, Pi0::fixed(0.5).expect("valid"));
         assert!((padded[0] - 0.12).abs() <= 1e-15);
-        assert!((padded[1] - 0.5).abs() <= 1e-15);
+        assert_eq!(padded[1].to_bits(), 0.5_f64.to_bits());
+    }
 
-        // Fixed lambda = 0.5: 1 of 4 values >= 0.5 => pi0 = 1 / (4 * 0.5) = 0.5.
-        let lam_p = [0.01, 0.02, 0.04, 0.8];
-        let got_lam = run_qvalue(&lam_p, 4, Pi0::lambda(0.5).expect("valid"));
-        assert!((got_lam[0] - 0.02).abs() <= 1e-15);
-        assert!((got_lam[1] - 0.02).abs() <= 1e-15);
-        assert!((got_lam[2] - (0.5 * (4.0 / 3.0) * 0.04)).abs() <= 1e-15);
-        assert!((got_lam[3] - 0.4).abs() <= 1e-15);
+    #[test]
+    fn qvalue_fixed_pi0_scales_single_element() {
+        let got = run_qvalue(&[0.2], 1, Pi0::fixed(0.5).expect("valid"));
+        assert!((got[0] - 0.1).abs() <= 1e-15);
+    }
 
-        // All p < lambda falls back to BH.
-        let tiny = [0.001, 0.002, 0.003];
-        let got_fb = run_qvalue(&tiny, 3, Pi0::lambda(0.5).expect("valid"));
-        assert_eq!(got_fb, [0.003; 3]);
-
-        // Exact threshold parity with Bioconductor `qvalue::qvalue`:
+    #[test]
+    fn qvalue_fixed_pi0_matches_bioconductor_at_threshold() {
         // `0.8 * ((0.0625 * 3) / 3) == 0.05` (all 3 significant at <= 0.05).
-        let got_thresh = run_qvalue(
+        let got = run_qvalue(
             &[0.0625, 0.0625, 0.0625],
             3,
             Pi0::fixed(0.8).expect("valid"),
         );
-        assert_eq!(got_thresh.iter().filter(|&&x| x <= 0.05).count(), 3);
-        for &g in &got_thresh {
+        assert_eq!(got.iter().filter(|&&x| x <= 0.05).count(), 3);
+        for &g in &got {
             assert_eq!(g.to_bits(), 0.05_f64.to_bits());
         }
     }
 
     #[test]
-    fn bootstrap_and_smoother_estimate_reasonable_pi0_on_signal_null_mixture() {
-        // Deterministic 40% signal (near 0) + 60% uniform nulls in [0, 1].
+    fn qvalue_lambda_estimates_pi0_from_tail_fraction() {
+        // 1 of 4 values >= 0.5 => pi0 = 1 / (4 * 0.5) = 0.5.
+        let got = run_qvalue(
+            &[0.01, 0.02, 0.04, 0.8],
+            4,
+            Pi0::lambda(0.5).expect("valid"),
+        );
+        assert!((got[0] - 0.02).abs() <= 1e-15);
+        assert!((got[1] - 0.02).abs() <= 1e-15);
+        assert!((got[2] - (0.5 * (4.0 / 3.0) * 0.04)).abs() <= 1e-15);
+        assert!((got[3] - 0.4).abs() <= 1e-15);
+    }
+
+    #[test]
+    fn qvalue_lambda_zero_matches_fixed_one() {
+        let p = [0.04, 0.001, 0.2, 0.01, 0.05];
+        assert_eq!(
+            run_qvalue(&p, 5, Pi0::lambda(0.0).expect("valid")),
+            run_qvalue(&p, 5, Pi0::fixed(1.0).expect("valid"))
+        );
+    }
+
+    #[test]
+    fn qvalue_fallback_matches_bh_at_rejection_threshold() {
+        let p = [0.05; 3];
+        let mut bh = p;
+        super::super::benjamini_hochberg(bh.iter_mut(), None).expect("valid p-values");
+
+        for mode in [
+            Pi0::lambda(0.5).expect("valid"),
+            Pi0::bootstrap(),
+            Pi0::smoother(),
+        ] {
+            assert_eq!(run_qvalue(&p, 3, mode), bh, "{mode:?}");
+        }
+
+        // Valid pi0 = 1 keeps Bioconductor's `(p * n) / rank` rounding.
+        for mode in [
+            Pi0::fixed(1.0).expect("valid"),
+            Pi0::lambda(0.0).expect("valid"),
+        ] {
+            assert_eq!(
+                run_qvalue(&p, 3, mode),
+                [0.050_000_000_000_000_01; 3],
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn qvalue_smoother_falls_back_to_bh_below_final_grid_point() {
+        assert_eq!(run_qvalue(&[0.75, 0.75], 2, Pi0::smoother()), [0.75, 0.75]);
+
+        let mut p = [0.01; 20];
+        p[19] = 0.91;
+        let mut bh = p;
+        super::super::benjamini_hochberg(bh.iter_mut(), None).expect("valid p-values");
+
+        assert_eq!(run_qvalue(&p, 20, Pi0::smoother()), bh);
+        assert!(run_qvalue(&p, 20, Pi0::bootstrap())[0] < bh[0]);
+
+        p[19] = 0.95;
+        let boundary = run_qvalue(&p, 20, Pi0::smoother());
+        let padded = run_qvalue(&p[..19], 20, Pi0::smoother());
+        assert!(boundary[0] < bh[0]);
+        assert_eq!(padded, boundary[..19]);
+    }
+
+    #[test]
+    fn qvalue_bootstrap_matches_bioconductor_on_grid_boundary() {
+        // `seq(0.05, 0.95, 0.05)[3]` is `0.15000000000000002` (> 0.15).
+        let got = run_qvalue(&[0.041, 0.15, 1.0], 3, Pi0::bootstrap());
+        let want = [
+            0.048_235_294_117_647_064,
+            0.088_235_294_117_647_06,
+            0.392_156_862_745_098_1,
+        ];
+        for (g, w) in got.iter().zip(want) {
+            assert!((g - w).abs() <= 1e-15, "got {g:.17e}, want {w:.17e}");
+        }
+    }
+
+    #[test]
+    fn qvalue_estimators_recover_null_proportion_on_signal_null_mixture() {
+        // 40% signal near 0 + 60% uniform nulls in [0, 1].
         let mut p = Vec::with_capacity(100);
         for i in 0..40_usize {
             p.push(1e-4 * ((i + 1) as f64));
@@ -354,30 +452,17 @@ mod tests {
             p.push(((i as f64) + 0.5) / 60.0);
         }
 
-        let mut buf_b = p.clone();
-        let mut slots_b: Vec<&mut f64> = buf_b.iter_mut().collect();
-        slots_b.sort_unstable_by_key(|s| (**s).abs().to_bits());
-        let pi0_boot =
-            estimate_pi0(&slots_b, p.len(), Pi0::bootstrap()).expect("positive estimate");
-        let pi0_smooth =
-            estimate_pi0(&slots_b, p.len(), Pi0::smoother()).expect("positive estimate");
-        let pi0_half = estimate_pi0(&slots_b, p.len(), Pi0::lambda(0.5).expect("valid"))
+        let mut buf = p.clone();
+        let mut slots: Vec<&mut f64> = buf.iter_mut().collect();
+        slots.sort_unstable_by_key(|s| (**s).abs().to_bits());
+
+        let pi0_boot = estimate_pi0(&slots, p.len(), Pi0::bootstrap()).expect("positive estimate");
+        let pi0_smooth = estimate_pi0(&slots, p.len(), Pi0::smoother()).expect("positive estimate");
+        let pi0_half = estimate_pi0(&slots, p.len(), Pi0::lambda(0.5).expect("valid"))
             .expect("positive estimate");
 
         assert!((pi0_boot - 0.6).abs() < 0.05, "pi0_boot={pi0_boot}");
         assert!((pi0_smooth - 0.6).abs() < 0.05, "pi0_smooth={pi0_smooth}");
         assert!((pi0_half - 0.6).abs() < 0.05, "pi0_half={pi0_half}");
-
-        // Exact parity with Bioconductor `qvalue 2.46.0` on boundary-sensitive input
-        // where `seq(0.05, 0.95, 0.05)[3]` is `0.15000000000000002` (> 0.15).
-        let got_bioc = run_qvalue(&[0.041, 0.15, 1.0], 3, Pi0::bootstrap());
-        let want_bioc = [
-            0.048_235_294_117_647_064,
-            0.088_235_294_117_647_06,
-            0.392_156_862_745_098_1,
-        ];
-        for (g, w) in got_bioc.iter().zip(want_bioc) {
-            assert!((g - w).abs() <= 1e-15, "got {g:.17e}, want {w:.17e}");
-        }
     }
 }

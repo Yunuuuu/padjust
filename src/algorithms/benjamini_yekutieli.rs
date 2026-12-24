@@ -96,22 +96,14 @@ fn harmonic_asymptotic(n: usize) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec::Vec;
-
     use super::*;
 
-    fn run_sorted(sorted_input: &[f64], n: usize) -> Vec<f64> {
-        let mut buf = sorted_input.to_vec();
-        let mut slots: Vec<&mut f64> = buf.iter_mut().collect();
-        benjamini_yekutieli_impl(&mut slots, n);
-        buf
-    }
-
     #[test]
-    fn matches_harmonic_scaled_bh_and_preserves_large_n_precision() {
+    fn by_matches_harmonic_scaled_bh() {
         // H_4 = 1 + 1/2 + 1/3 + 1/4 = 25/12.
         let h4 = 25.0_f64 / 12.0;
-        let got = run_sorted(&[0.01, 0.04, 0.1, 0.5], 4);
+        let mut got = [0.01, 0.04, 0.1, 0.5];
+        benjamini_yekutieli(got.iter_mut(), None).expect("valid p-values");
         let want = [
             (h4 * 4.0 * 0.01).min(1.0),
             (h4 * 2.0 * 0.04).min(1.0),
@@ -121,15 +113,20 @@ mod tests {
         for (g, w) in got.iter().zip(want) {
             assert!((g - w).abs() <= 1e-15, "got {g}, want {w}");
         }
+    }
 
-        // Fast2Sum precision check at n = 1000.
-        let large = run_sorted(&[1e-5, 1e-4, 1e-3], 1000);
+    #[test]
+    fn by_matches_exact_values_at_n_1000() {
+        let mut large = [1e-5_f64, 1e-4, 1e-3];
+        benjamini_yekutieli(large.iter_mut(), Some(1000)).expect("valid p-values");
         let want_large: [f64; 3] = [0.074_854_708_605_503_46, 0.374_273_543_027_517_25, 1.0];
         for (g, w) in large.iter().zip(want_large) {
             assert_eq!(g.to_bits(), w.to_bits());
         }
+    }
 
-        // Asymptotic expansion matches Fast2Sum to <= 1 ULP across the handoff boundary.
+    #[test]
+    fn harmonic_asymptotic_matches_fast2sum_within_one_ulp() {
         let mut sum = 1.0_f64;
         let mut comp = 0.0_f64;
         for k in 2..=4096_usize {
@@ -147,16 +144,16 @@ mod tests {
                 );
             }
         }
+    }
 
-        // Huge n runs in O(1) time and preserves f32 precision (matches f64).
+    #[test]
+    fn by_preserves_f32_precision_for_large_n() {
         let n_big = 100_000_000_usize;
         let mut p32 = [2.7e-11_f32];
-        let mut slots32: Vec<&mut f32> = p32.iter_mut().collect();
-        benjamini_yekutieli_impl(&mut slots32, n_big);
+        benjamini_yekutieli(p32.iter_mut(), Some(n_big)).expect("valid f32");
 
         let mut p64 = [f64::from(2.7e-11_f32)];
-        let mut slots64: Vec<&mut f64> = p64.iter_mut().collect();
-        benjamini_yekutieli_impl(&mut slots64, n_big);
+        benjamini_yekutieli(p64.iter_mut(), Some(n_big)).expect("valid f64");
 
         #[expect(
             clippy::cast_possible_truncation,
@@ -165,9 +162,12 @@ mod tests {
         let want32 = p64[0] as f32;
         assert_eq!(p32[0].to_bits(), want32.to_bits());
         assert!((p32[0] - 0.051_294_32_f32).abs() <= 1e-6_f32);
+    }
 
-        // Extreme n near usize::MAX must complete instantaneously and stay finite in [0, 1].
-        let extreme = run_sorted(&[1e-22, 1e-18], usize::MAX);
+    #[test]
+    fn by_handles_usize_max_in_constant_time() {
+        let mut extreme = [1e-22_f64, 1e-18];
+        benjamini_yekutieli(extreme.iter_mut(), Some(usize::MAX)).expect("valid p-values");
         assert!((0.0..=1.0).contains(&extreme[0]) && extreme[0] > 0.0);
         assert_eq!(extreme[1].to_bits(), 1.0_f64.to_bits());
     }

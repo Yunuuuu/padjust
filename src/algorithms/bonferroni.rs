@@ -43,41 +43,53 @@ fn bonferroni_impl<T: Float>(slots: &mut [&mut T], n: usize) {
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec::Vec;
-
     use super::*;
 
-    fn run_iter(input: &[f64], n: usize) -> Vec<f64> {
-        let mut buf = input.to_vec();
-        let mut slots: Vec<&mut f64> = buf.iter_mut().collect();
-        bonferroni_impl(&mut slots, n);
-        buf
+    #[test]
+    fn bonferroni_scales_by_n_and_clamps_to_one() {
+        let input = [0.0_f64, 0.01, 0.25, 0.5, 1.0];
+        let want = [0.0, 0.05, 1.0, 1.0, 1.0];
+
+        let mut via_iter = input;
+        bonferroni_iter(via_iter.iter_mut(), None).expect("valid p-values");
+        for (g, w) in via_iter.iter().zip(want) {
+            assert!((g - w).abs() <= 1e-15, "got {g}, want {w}");
+        }
+
+        let mut via_slice = input;
+        bonferroni(&mut via_slice, None).expect("valid p-values");
+        for (g, w) in via_slice.iter().zip(want) {
+            assert!((g - w).abs() <= 1e-15, "got {g}, want {w}");
+        }
     }
 
     #[test]
-    fn scales_by_n_and_clamps_to_one() {
-        let got = run_iter(&[0.0, 0.01, 0.25, 0.5, 1.0], 4);
-        let want = [0.0, 0.04, 1.0, 1.0, 1.0];
-        for (g, w) in got.iter().zip(want) {
-            assert!((g - w).abs() <= 1e-15, "got {g}, want {w}");
-        }
+    fn bonferroni_supports_n_greater_than_len() {
+        let mut via_iter = [0.02_f64, 0.15];
+        bonferroni_iter(via_iter.iter_mut(), Some(10)).expect("valid p-values");
+        assert!((via_iter[0] - 0.2).abs() <= 1e-15);
+        assert_eq!(via_iter[1].to_bits(), 1.0_f64.to_bits());
 
-        // n > lp
-        let padded = run_iter(&[0.02, 0.15], 10);
-        assert!((padded[0] - 0.2).abs() <= 1e-15);
-        assert!((padded[1] - 1.0).abs() <= 1e-15);
+        let mut via_slice = [0.02_f64, 0.15];
+        bonferroni(&mut via_slice, Some(10)).expect("valid p-values");
+        assert!((via_slice[0] - 0.2).abs() <= 1e-15);
+        assert_eq!(via_slice[1].to_bits(), 1.0_f64.to_bits());
+    }
 
-        // Slice fast-path matches both with and without NaN.
-        let mut no_nan = [0.0, 0.01, 0.25, 0.5, 1.0];
-        bonferroni_elementwise_impl(&mut no_nan, 4, 5);
-        for (g, w) in no_nan.iter().zip(want) {
-            assert!((g - w).abs() <= 1e-15, "got {g}, want {w}");
-        }
-
-        let mut with_nan = [0.01, f64::NAN, 0.3];
-        bonferroni_elementwise_impl(&mut with_nan, 4, 2);
+    #[test]
+    fn bonferroni_slice_preserves_nans() {
+        let mut with_nan = [0.01_f64, f64::from_bits(0x7ff8_0000_0000_0042), 0.3];
+        bonferroni(&mut with_nan, Some(4)).expect("valid p-values");
         assert!((with_nan[0] - 0.04).abs() <= 1e-15);
-        assert!(with_nan[1].is_nan());
-        assert!((with_nan[2] - 1.0).abs() <= 1e-15);
+        assert_eq!(with_nan[1].to_bits(), 0x7ff8_0000_0000_0042);
+        assert_eq!(with_nan[2].to_bits(), 1.0_f64.to_bits());
+    }
+
+    #[test]
+    fn bonferroni_f32_uses_n_beyond_f32_integer_precision() {
+        let n = (1 << 24) + 1;
+        let mut p = [3.0_f32 * 2.0_f32.powi(-28)];
+        bonferroni(&mut p, Some(n)).expect("valid f32");
+        assert_eq!(p[0].to_bits(), 0.187_500_01_f32.to_bits());
     }
 }

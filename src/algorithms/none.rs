@@ -23,15 +23,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn validates_without_modifying_bits() {
-        let mut p = [0.0_f64, -0.0, f64::NAN, 0.25, 1.0];
+    fn none_preserves_exact_bits_for_slice_and_iter() {
+        let mut p = [
+            0.0_f64,
+            -0.0,
+            f64::from_bits(0x7ff8_0000_0000_1234),
+            0.25,
+            1.0,
+        ];
         let orig = p.map(f64::to_bits);
 
         none(&p, None).expect("valid slice");
         none(&p, Some(5)).expect("valid explicit n");
         none_iter(p.iter_mut(), None).expect("valid iter");
         assert_eq!(p.map(f64::to_bits), orig);
+    }
 
+    #[test]
+    fn none_rejects_invalid_p_value_and_count() {
         assert_eq!(
             none(&[0.1, 1.5], None),
             Err(Error::InvalidPValue {
@@ -40,8 +49,8 @@ mod tests {
             })
         );
         assert_eq!(
-            none(&p, Some(3)),
-            Err(Error::InvalidCount { n: 3, min_n: 4 })
+            none(&[0.0, f64::NAN, 0.25, 1.0], Some(2)),
+            Err(Error::InvalidCount { n: 2, min_n: 3 })
         );
     }
 }

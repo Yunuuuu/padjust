@@ -183,47 +183,70 @@ where
 
 #[cfg(test)]
 mod tests {
+    use alloc::string::ToString;
     use alloc::vec::Vec;
 
     use super::*;
 
     fn run(input: &[f64], n: usize, alpha: f64, bky: bool) -> Vec<f64> {
         let mut buf = input.to_vec();
-        let mut slots: Vec<&mut f64> = buf.iter_mut().collect();
-        slots.sort_unstable_by_key(|s| (**s).abs().to_bits());
         let a = Alpha::new(alpha).expect("valid alpha");
-        two_stage_impl(&mut slots, n, a, bky);
+        if bky {
+            two_stage_bky(buf.iter_mut(), Some(n), a).expect("valid");
+        } else {
+            two_stage_bh(buf.iter_mut(), Some(n), a).expect("valid");
+        }
         buf
     }
 
     #[test]
-    fn matches_analytical_two_stage_bh_and_bky() {
-        // 5 tests, alpha = 0.05:
-        // BH values: [0.005, 0.025, 0.0625, 0.0625, 0.2]
-        // Stage 1 BH (alpha' = 0.05): r1 = 2, m0 = 3, scale = 3/5 = 0.6
-        // Stage 1 BKY (alpha' = 0.05/1.05 = 0.047619): r1 = 2, m0 = 3, scale = 1.05 * 3/5 = 0.63
+    fn alpha_rejects_out_of_range_values() {
+        for bad in [
+            0.0,
+            -0.05,
+            1.0,
+            1.5,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            let err = Alpha::new(bad).expect_err("invalid alpha");
+            assert!(matches!(err, Error::InvalidAlpha { .. }));
+        }
+        assert!(Alpha::try_from(1.0).is_err());
+    }
+
+    #[test]
+    fn alpha_conversions_display_and_ordering() {
+        let a1 = Alpha::try_from(0.01).expect("valid");
+        let a5 = Alpha::default();
+        assert_eq!(a5, Alpha::DEFAULT);
+        assert_eq!(a5.get().to_bits(), 0.05_f64.to_bits());
+        assert_eq!(f64::from(a5).to_bits(), 0.05_f64.to_bits());
+        assert_eq!(a5.to_string(), "0.05");
+        assert!(a1 < a5);
+    }
+
+    #[test]
+    fn two_stage_scales_by_estimated_null_proportion() {
+        // 5 tests, alpha = 0.05: BH = [0.0625, 0.005, 0.2, 0.025, 0.0625], r1 = 2, m0/n = 0.6.
         let p = [0.04, 0.001, 0.2, 0.01, 0.05];
         let bh = [0.0625, 0.005, 0.2, 0.025, 0.0625];
 
         let tsbh = run(&p, 5, 0.05, false);
         for (g, b) in tsbh.iter().zip(bh) {
-            assert!(
-                (g - 0.6 * b).abs() <= 1e-15,
-                "tsbh got {g}, want {}",
-                0.6 * b
-            );
+            assert!((g - 0.6 * b).abs() <= 1e-15, "got {g}, want {}", 0.6 * b);
         }
 
         let tsbky = run(&p, 5, 0.05, true);
         for (g, b) in tsbky.iter().zip(bh) {
-            assert!(
-                (g - 0.63 * b).abs() <= 1e-15,
-                "tsbky got {g}, want {}",
-                0.63 * b
-            );
+            assert!((g - 0.63 * b).abs() <= 1e-15, "got {g}, want {}", 0.63 * b);
         }
+    }
 
-        // r1 == 0 case: scale is 1.0 for tsbh and (1 + alpha) for tsbky.
+    #[test]
+    fn two_stage_uses_unit_null_ratio_when_none_or_all_rejected() {
+        // r1 == 0
         let none_sig = [0.2, 0.4, 0.6];
         let bh_none = [0.6, 0.6, 0.6];
         let tsbh_none = run(&none_sig, 3, 0.05, false);
@@ -233,7 +256,7 @@ mod tests {
             assert!((tsbky_none[i] - 1.05 * bh_none[i]).abs() <= 1e-15);
         }
 
-        // r1 == n case: scale is 1.0 for tsbh and (1 + alpha) for tsbky.
+        // r1 == n
         let all_sig = [0.001, 0.002, 0.003];
         let bh_all = [0.003, 0.003, 0.003];
         let tsbh_all = run(&all_sig, 3, 0.05, false);
@@ -242,32 +265,48 @@ mod tests {
             assert!((tsbh_all[i] - bh_all[i]).abs() <= 1e-15);
             assert!((tsbky_all[i] - 1.05 * bh_all[i]).abs() <= 1e-15);
         }
+    }
 
-        // Boundary cases matching statsmodels 0.15.0 exact rejection decisions at alpha = 0.05:
-        // 1) TSBH: 7 copies of 0.035 + 3 copies of 0.1 -> r1 = 0, adjusted > 0.05 (0 significant).
-        let boundary_bh = [
+    #[test]
+    fn two_stage_bh_matches_statsmodels_rejection_boundary() {
+        // 7 copies of 0.035 + 3 copies of 0.1 at alpha = 0.05 -> r1 = 0, adjusted > 0.05.
+        let boundary = [
             0.035, 0.035, 0.035, 0.035, 0.035, 0.035, 0.035, 0.1, 0.1, 0.1,
         ];
-        let tsbh_b = run(&boundary_bh, 10, 0.05, false);
-        assert_eq!(tsbh_b.iter().filter(|&&x| x <= 0.05).count(), 0);
-        for &g in &tsbh_b[..7] {
+        let got = run(&boundary, 10, 0.05, false);
+        assert_eq!(got.iter().filter(|&&x| x <= 0.05).count(), 0);
+        for &g in &got[..7] {
             assert_eq!(g.to_bits(), (0.035_f64 / (7.0 / 10.0)).to_bits());
         }
-        for &g in &tsbh_b[7..] {
+        for &g in &got[7..] {
             assert_eq!(g.to_bits(), 0.1_f64.to_bits());
         }
+    }
 
-        // 2) TSBKY: 21 copies of 0.04 + 4 copies of 0.1 -> r1 = 0, adjusted > 0.05 (0 significant).
-        let mut boundary_bky = [0.04_f64; 25];
-        boundary_bky[21..].fill(0.1);
-        let tsbky_b = run(&boundary_bky, 25, 0.05, true);
-        assert_eq!(tsbky_b.iter().filter(|&&x| x <= 0.05).count(), 0);
-        let want_bky_head = (0.04_f64 / (21.0 / 25.0)) * 1.05;
-        for &g in &tsbky_b[..21] {
-            assert_eq!(g.to_bits(), want_bky_head.to_bits());
+    #[test]
+    fn two_stage_bky_matches_statsmodels_rejection_boundary() {
+        // 21 copies of 0.04 + 4 copies of 0.1 at alpha = 0.05 -> r1 = 0, adjusted > 0.05.
+        let mut boundary = [0.04_f64; 25];
+        boundary[21..].fill(0.1);
+        let got = run(&boundary, 25, 0.05, true);
+        assert_eq!(got.iter().filter(|&&x| x <= 0.05).count(), 0);
+        let want_head = (0.04_f64 / (21.0 / 25.0)) * 1.05;
+        for &g in &got[..21] {
+            assert_eq!(g.to_bits(), want_head.to_bits());
         }
-        for &g in &tsbky_b[21..] {
+        for &g in &got[21..] {
             assert_eq!(g.to_bits(), (0.1_f64 * 1.05).to_bits());
         }
+    }
+
+    #[test]
+    fn two_stage_f32_rounds_only_after_final_scaling() {
+        let mut p_bh = [0.001_f32];
+        two_stage_bh(p_bh.iter_mut(), Some(6), Alpha::DEFAULT).expect("valid f32");
+        assert_eq!(p_bh[0].to_bits(), 0.005_000_000_4_f32.to_bits());
+
+        let mut p_bky = [0.001_f32];
+        two_stage_bky(p_bky.iter_mut(), Some(6), Alpha::DEFAULT).expect("valid f32");
+        assert_eq!(p_bky[0].to_bits(), 0.005_250_000_4_f32.to_bits());
     }
 }

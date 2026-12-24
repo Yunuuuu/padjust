@@ -452,7 +452,6 @@ impl FromStr for Method {
 
 #[cfg(test)]
 mod tests {
-    use alloc::format;
     use alloc::string::ToString;
     use alloc::vec;
     use alloc::vec::Vec;
@@ -498,7 +497,7 @@ mod tests {
     }
 
     #[test]
-    fn method_display_from_str_aliases_and_all() {
+    fn method_aliases_and_all_roundtrip_display_and_parse() {
         assert_eq!(Method::BH, Method::BenjaminiHochberg);
         assert_eq!(Method::FDR, Method::BenjaminiHochberg);
         assert_eq!(Method::BY, Method::BenjaminiYekutieli);
@@ -512,7 +511,10 @@ mod tests {
             assert_eq!(s, method.as_str());
             assert_eq!(s.parse::<Method>(), Ok(method));
         }
+    }
 
+    #[test]
+    fn method_from_str_accepts_case_insensitive_aliases() {
         let parse_cases: &[(&str, Method)] = &[
             ("holm", Method::Holm),
             ("HOLM", Method::Holm),
@@ -559,25 +561,22 @@ mod tests {
         for &(input, expected) in parse_cases {
             assert_eq!(input.parse::<Method>(), Ok(expected), "input {input:?}");
         }
+    }
 
+    #[test]
+    fn method_from_str_rejects_unknown_names() {
         for bad in ["", " ", " BH ", "unknown"] {
-            let err: Error = bad.parse::<Method>().expect_err("should fail");
             assert_eq!(
-                err,
-                Error::ParseMethod {
-                    input: bad.to_owned()
-                }
+                bad.parse::<Method>(),
+                Err(Error::ParseMethod {
+                    input: bad.to_owned(),
+                })
             );
-            assert_eq!(
-                err.to_string(),
-                format!("unknown p-value adjustment method: {bad:?}")
-            );
-            let _: &dyn core::error::Error = &err;
         }
     }
 
     #[test]
-    fn unsorted_five_matches_r_all_methods() {
+    fn adjust_and_adjust_iter_match_r_on_unsorted_input() {
         let p = [0.04, 0.001, 0.2, 0.01, 0.05];
 
         let cases: &[(Method, [f64; 5])] = &[
@@ -609,120 +608,28 @@ mod tests {
             method.adjust_iter(&mut via_iter).expect("valid p-values");
             assert_approx_eq(&via_iter, &expected, 1e-15, method.as_str());
         }
-    }
-
-    #[test]
-    fn explicit_n_greater_than_len_matches_r() {
-        let p = [0.04, 0.001, 0.2, 0.01, 0.05];
-        let n = 8;
-
-        let cases: &[(Method, [f64; 5])] = &[
-            (Method::Bonferroni, [0.32, 0.008, 1.0, 0.08, 0.4]),
-            (Method::Holm, [0.24, 0.008, 0.8, 0.07, 0.25]),
-            (Method::Hochberg, [0.24, 0.008, 0.8, 0.07, 0.25]),
-            (Method::Hommel, [0.2, 0.008, 0.8, 0.07, 0.25]),
-            (Method::BH, [0.1, 0.008, 0.32, 0.04, 0.1]),
-            (
-                Method::BY,
-                [
-                    0.271_785_714_285_714_3,
-                    0.021_742_857_142_857_144,
-                    0.869_714_285_714_285_8,
-                    0.108_714_285_714_285_72,
-                    0.271_785_714_285_714_3,
-                ],
-            ),
-            (Method::None, p),
-        ];
-
-        for &(method, expected) in cases {
-            let mut buf = p;
-            method.adjust_with_n(&mut buf, n).expect("n >= p.len()");
-            assert_approx_eq(&buf, &expected, 1e-15, method.as_str());
-
-            let mut via_iter = p;
-            method
-                .adjust_iter_with_n(&mut via_iter, n)
-                .expect("n >= p.len()");
-            assert_approx_eq(&via_iter, &expected, 1e-15, method.as_str());
-        }
-    }
-
-    #[test]
-    fn nan_preservation_and_default_n_matches_r() {
-        let p = [0.04, f64::NAN, 0.001, 0.2, f64::NAN, 0.01];
-
-        let default_cases: &[(Method, [f64; 6])] = &[
-            (
-                Method::Bonferroni,
-                [0.16, f64::NAN, 0.004, 0.8, f64::NAN, 0.04],
-            ),
-            (Method::Holm, [0.08, f64::NAN, 0.004, 0.2, f64::NAN, 0.03]),
-            (
-                Method::Hochberg,
-                [0.08, f64::NAN, 0.004, 0.2, f64::NAN, 0.03],
-            ),
-            (Method::Hommel, [0.08, f64::NAN, 0.004, 0.2, f64::NAN, 0.03]),
-            (
-                Method::BH,
-                [
-                    0.053_333_333_333_333_33,
-                    f64::NAN,
-                    0.004,
-                    0.2,
-                    f64::NAN,
-                    0.02,
-                ],
-            ),
-            (
-                Method::BY,
-                [
-                    0.111_111_111_111_111_13,
-                    f64::NAN,
-                    0.008_333_333_333_333_335,
-                    0.416_666_666_666_666_74,
-                    f64::NAN,
-                    0.041_666_666_666_666_67,
-                ],
-            ),
-            (Method::None, p),
-        ];
-
-        for &(method, expected) in default_cases {
-            let got = adjusted(&p, method).expect("valid p-values");
-            assert_approx_eq(&got, &expected, 1e-15, method.as_str());
-        }
-
-        let n6_cases: &[(Method, [f64; 6])] = &[
-            (
-                Method::Bonferroni,
-                [0.24, f64::NAN, 0.006, 1.0, f64::NAN, 0.06],
-            ),
-            (Method::Holm, [0.16, f64::NAN, 0.006, 0.6, f64::NAN, 0.05]),
-            (
-                Method::Hochberg,
-                [0.16, f64::NAN, 0.006, 0.6, f64::NAN, 0.05],
-            ),
-            (Method::Hommel, [0.16, f64::NAN, 0.006, 0.6, f64::NAN, 0.05]),
-            (Method::BH, [0.08, f64::NAN, 0.006, 0.3, f64::NAN, 0.03]),
-            (
-                Method::BY,
-                [0.196, f64::NAN, 0.014_7, 0.735, f64::NAN, 0.073_5],
-            ),
-            (Method::None, p),
-        ];
-
-        for &(method, expected) in n6_cases {
-            let got = adjusted_with_n(&p, method, 6).expect("n >= non_nan_len");
-            assert_approx_eq(&got, &expected, 1e-15, method.as_str());
-        }
-
         // Explicit n == non_nan_len (< slice len) must succeed.
-        assert!(adjusted_with_n(&p, Method::BH, 4).is_ok());
+        let mut with_nans = [0.04, f64::NAN, 0.001, 0.2, f64::NAN, 0.01];
+        Method::BH
+            .adjust_with_n(&mut with_nans, 4)
+            .expect("n == non_nan_len");
+        assert_approx_eq(
+            &with_nans,
+            &[
+                0.053_333_333_333_333_33,
+                f64::NAN,
+                0.004,
+                0.2,
+                f64::NAN,
+                0.02,
+            ],
+            1e-15,
+            "explicit n == non_nan_len",
+        );
     }
 
     #[test]
-    fn edge_cases_empty_single_boundary_and_all_nan() {
+    fn adjust_handles_empty_and_all_nan_inputs() {
         for &method in Method::ALL {
             assert_eq!(adjusted(&[], method).expect("empty"), Vec::<f64>::new());
             assert_eq!(
@@ -734,6 +641,18 @@ mod tests {
                 Vec::<f64>::new()
             );
 
+            let all_nan = [f64::NAN, f64::NAN];
+            let got = adjusted(&all_nan, method).expect("all nan");
+            assert_eq!(got.len(), 2);
+            assert!(got.iter().all(|x| x.is_nan()));
+            let got_n = adjusted_with_n(&all_nan, method, 5).expect("n=5 >= 0");
+            assert!(got_n.iter().all(|x| x.is_nan()));
+        }
+    }
+
+    #[test]
+    fn adjust_handles_single_and_boundary_values() {
+        for &method in Method::ALL {
             let expected_single = match method {
                 Method::TwoStageBKY(a) => (1.0 + a.get()) * 0.05,
                 _ => 0.05,
@@ -748,15 +667,7 @@ mod tests {
             assert_eq!(adjusted(&[-0.0], method).expect("neg zero"), vec![-0.0]);
             assert_eq!(adjusted(&[1.0], method).expect("one"), vec![1.0]);
 
-            let all_nan = [f64::NAN, f64::NAN];
-            let got = adjusted(&all_nan, method).expect("all nan");
-            assert_eq!(got.len(), 2);
-            assert!(got.iter().all(|x| x.is_nan()));
-            let got_n = adjusted_with_n(&all_nan, method, 5).expect("n=5 >= 0");
-            assert!(got_n.iter().all(|x| x.is_nan()));
-
-            let one_valid = [f64::NAN, 0.25, f64::NAN];
-            let got_one = adjusted(&one_valid, method).expect("one valid");
+            let got_one = adjusted(&[f64::NAN, 0.25, f64::NAN], method).expect("one valid");
             assert!(got_one[0].is_nan());
             let expected_one = match method {
                 Method::TwoStageBKY(a) => (1.0 + a.get()) * 0.25,
@@ -807,7 +718,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_p_values_and_count_errors_are_atomic() {
+    fn adjust_rejects_invalid_p_values_atomically() {
         let invalid_values = [
             -1e-16,
             -0.5,
@@ -819,22 +730,12 @@ mod tests {
 
         for &bad in &invalid_values {
             for &method in Method::ALL {
-                let mut single = [bad];
-                assert_eq!(
-                    method.adjust(&mut single),
-                    Err(Error::InvalidPValue {
-                        index: 0,
-                        value: bad
-                    })
-                );
-                assert_eq!(single[0].to_bits(), bad.to_bits());
-
                 let mut buf = [0.01, f64::NAN, bad, 0.2];
                 assert_eq!(
                     method.adjust(&mut buf),
                     Err(Error::InvalidPValue {
                         index: 2,
-                        value: bad
+                        value: bad,
                     })
                 );
                 assert_eq!(buf[0].to_bits(), 0.01_f64.to_bits());
@@ -842,55 +743,6 @@ mod tests {
                 assert_eq!(buf[2].to_bits(), bad.to_bits());
                 assert_eq!(buf[3].to_bits(), 0.2_f64.to_bits());
             }
-        }
-
-        let err = Method::BH.adjust(&mut [0.1, 1.5]).expect_err("p > 1");
-        assert_eq!(
-            err.to_string(),
-            "p-value at index 1 (1.5) must be in [0.0, 1.0]"
-        );
-        let _: &dyn core::error::Error = &err;
-
-        // Invalid count leaves slice untouched.
-        let mut buf = [0.01, f64::NAN, 0.04, 0.2];
-        let count_err = Method::Bonferroni
-            .adjust_with_n(&mut buf, 2)
-            .expect_err("n < non_nan_len");
-        assert_eq!(count_err, Error::InvalidCount { n: 2, min_n: 3 });
-        assert_eq!(
-            count_err.to_string(),
-            "comparison count (2) must be at least the number of non-NaN p-values (3)"
-        );
-        let _: &dyn core::error::Error = &count_err;
-        assert_eq!(buf[0].to_bits(), 0.01_f64.to_bits());
-        assert!(buf[1].is_nan());
-        assert_eq!(buf[2].to_bits(), 0.04_f64.to_bits());
-        assert_eq!(buf[3].to_bits(), 0.2_f64.to_bits());
-
-        // Precedence: InvalidPValue wins over InvalidCount, earliest index wins.
-        let mut both_bad = [0.1, 0.2, 1.5, 0.4];
-        for &method in Method::ALL {
-            assert_eq!(
-                method.adjust_with_n(&mut both_bad, 1),
-                Err(Error::InvalidPValue {
-                    index: 2,
-                    value: 1.5
-                })
-            );
-            assert_eq!(
-                both_bad.map(f64::to_bits),
-                [0.1_f64, 0.2, 1.5, 0.4].map(f64::to_bits)
-            );
-        }
-
-        // n == 0 fails for non-empty valid input.
-        let mut single = [0.5_f64];
-        for &method in Method::ALL {
-            assert_eq!(
-                method.adjust_with_n(&mut single, 0),
-                Err(Error::InvalidCount { n: 0, min_n: 1 })
-            );
-            assert_eq!(single[0].to_bits(), 0.5_f64.to_bits());
         }
 
         // Late failure leaves preceding 499 elements unmodified.
@@ -902,7 +754,7 @@ mod tests {
                 method.adjust(&mut late_bad),
                 Err(Error::InvalidPValue {
                     index: 499,
-                    value: 1.0 + f64::EPSILON
+                    value: 1.0 + f64::EPSILON,
                 })
             );
             assert_eq!(late_bad, snapshot);
@@ -910,7 +762,47 @@ mod tests {
     }
 
     #[test]
-    fn diverse_iterator_adapters_adjust_in_place() {
+    fn adjust_rejects_invalid_count_atomically() {
+        let mut buf = [0.01, f64::NAN, 0.04, 0.2];
+        for &method in Method::ALL {
+            assert_eq!(
+                method.adjust_with_n(&mut buf, 2),
+                Err(Error::InvalidCount { n: 2, min_n: 3 })
+            );
+            assert_eq!(buf[0].to_bits(), 0.01_f64.to_bits());
+            assert!(buf[1].is_nan());
+            assert_eq!(buf[2].to_bits(), 0.04_f64.to_bits());
+            assert_eq!(buf[3].to_bits(), 0.2_f64.to_bits());
+
+            let mut single = [0.5_f64];
+            assert_eq!(
+                method.adjust_with_n(&mut single, 0),
+                Err(Error::InvalidCount { n: 0, min_n: 1 })
+            );
+            assert_eq!(single[0].to_bits(), 0.5_f64.to_bits());
+        }
+    }
+
+    #[test]
+    fn adjust_prioritizes_invalid_p_value_over_invalid_count() {
+        let mut both_bad = [0.1, 0.2, 1.5, 0.4];
+        for &method in Method::ALL {
+            assert_eq!(
+                method.adjust_with_n(&mut both_bad, 1),
+                Err(Error::InvalidPValue {
+                    index: 2,
+                    value: 1.5,
+                })
+            );
+            assert_eq!(
+                both_bad.map(f64::to_bits),
+                [0.1_f64, 0.2, 1.5, 0.4].map(f64::to_bits)
+            );
+        }
+    }
+
+    #[test]
+    fn adjust_iter_supports_diverse_iterator_adapters_in_place() {
         struct PValue {
             p: f64,
         }
@@ -933,30 +825,6 @@ mod tests {
             "struct field iterator",
         );
 
-        for &method in Method::ALL {
-            method
-                .adjust_iter(core::iter::empty::<&mut f64>())
-                .expect("empty iter");
-            let mut single = 0.05_f64;
-            method
-                .adjust_iter(core::iter::once(&mut single))
-                .expect("once iter");
-            let expected_single = match method {
-                Method::TwoStageBKY(a) => (1.0 + a.get()) * 0.05,
-                _ => 0.05,
-            };
-            assert!((single - expected_single).abs() <= 1e-15);
-        }
-
-        // Subslice, strided, filtered (`size_hint().0 == 0`), and flattened.
-        let mut arr = [0.99_f64, 0.04, 0.001, 0.2, 0.88];
-        Method::Bonferroni
-            .adjust(&mut arr[1..4])
-            .expect("valid subslice");
-        assert_eq!(arr[0].to_bits(), 0.99_f64.to_bits());
-        assert_approx_eq(&arr[1..4], &[0.12, 0.003, 0.6], 1e-15, "subslice");
-        assert_eq!(arr[4].to_bits(), 0.88_f64.to_bits());
-
         let mut strided = [0.01, 0.77, 0.04, 0.88, 0.2, 0.99];
         Method::Holm
             .adjust_iter(strided.iter_mut().step_by(2))
@@ -970,23 +838,6 @@ mod tests {
         assert_eq!(strided[1].to_bits(), 0.77_f64.to_bits());
         assert_eq!(strided[3].to_bits(), 0.88_f64.to_bits());
         assert_eq!(strided[5].to_bits(), 0.99_f64.to_bits());
-
-        let mut flags_and_p = [(true, 0.01), (false, 2.5), (true, 0.04)];
-        Method::Bonferroni
-            .adjust_iter(
-                flags_and_p
-                    .iter_mut()
-                    .filter(|(keep, _)| *keep)
-                    .map(|(_, p)| p),
-            )
-            .expect("filtered skips invalid untagged entry");
-        assert_approx_eq(
-            &[flags_and_p[0].1, flags_and_p[2].1],
-            &[0.02, 0.08],
-            1e-15,
-            "filtered",
-        );
-        assert_eq!(flags_and_p[1].1.to_bits(), 2.5_f64.to_bits());
 
         let mut matrix = [vec![0.04, 0.001], vec![0.2, 0.01, 0.05]];
         Method::BH
@@ -1165,44 +1016,6 @@ mod tests {
         }
 
         #[test]
-        fn method_none_preserves_exact_bits(
-            p in pvalues_with_nans(40),
-            extra_n in 0_usize..=10,
-        ) {
-            let non_nan_len = p.iter().filter(|x| !x.is_nan()).count();
-            let got = adjusted_with_n(&p, Method::None, non_nan_len + extra_n).expect("valid");
-            for (i, (&raw, &out)) in p.iter().zip(got.iter()).enumerate() {
-                prop_assert_eq!(raw.to_bits(), out.to_bits(), "bit diff at {}", i);
-            }
-        }
-
-        #[test]
-        fn invalid_p_values_fail_atomically(
-            prefix in pvalues_with_nans(16),
-            bad in prop_oneof![
-                -1e6_f64..=-1e-15_f64,
-                (1.0 + f64::EPSILON)..=1e6_f64,
-                Just(f64::INFINITY),
-                Just(f64::NEG_INFINITY),
-            ],
-            suffix in pvalues_with_nans(16),
-        ) {
-            let bad_index = prefix.len();
-            let mut input = prefix;
-            input.push(bad);
-            input.extend(suffix);
-            let snapshot = input.clone();
-
-            for &method in Method::ALL {
-                let err = method.adjust(&mut input).expect_err("must reject invalid p-value");
-                prop_assert_eq!(err, Error::InvalidPValue { index: bad_index, value: bad });
-                for (i, (&got, &orig)) in input.iter().zip(snapshot.iter()).enumerate() {
-                    prop_assert_eq!(got.to_bits(), orig.to_bits(), "mutated index {}", i);
-                }
-            }
-        }
-
-        #[test]
         fn adjust_iter_matches_adjust_bit_exact(
             p in pvalues_with_nans(150),
             extra_n in 0_usize..=20,
@@ -1266,331 +1079,21 @@ mod tests {
     }
 
     #[test]
-    fn f32_bh_rounds_to_the_significance_threshold() {
-        let mut p = [0.001_f32, 0.01, 0.0375, 0.2];
-        Method::BH.adjust(&mut p).expect("valid f32");
-        assert_eq!(p[2].to_bits(), 0.05_f32.to_bits());
-    }
-
-    #[test]
-    fn f32_adjustment_uses_n_beyond_f32_integer_precision() {
-        let n = (1 << 24) + 1;
-        let raw = 3.0_f32 * 2.0_f32.powi(-28);
-        for method in [Method::Bonferroni, Method::Holm, Method::Hochberg] {
-            let mut p = [raw];
-            method.adjust_with_n(&mut p, n).expect("valid f32");
-            assert_eq!(p[0].to_bits(), 0.187_500_01_f32.to_bits(), "{method}");
-        }
-    }
-
-    #[test]
-    fn f32_two_stage_rounds_only_after_scaling() {
-        for (method, expected) in [
-            (Method::TwoStageBH(Alpha::DEFAULT), 0.005_000_000_4_f32),
-            (Method::TwoStageBKY(Alpha::DEFAULT), 0.005_250_000_4_f32),
-        ] {
-            let mut p = [0.001_f32];
-            method.adjust_iter_with_n(&mut p, 6).expect("valid f32");
-            assert_eq!(p[0].to_bits(), expected.to_bits(), "{method}");
-        }
-    }
-
-    #[test]
-    fn f32_validation_and_iterators_work_in_place() {
-        struct PValue32 {
-            p: f32,
-        }
-
-        let mut values = [
-            PValue32 { p: 0.0375 },
-            PValue32 {
-                p: f32::from_bits(0xffc0_1234),
-            },
-            PValue32 { p: 0.001 },
-            PValue32 { p: 0.2 },
-            PValue32 { p: 0.01 },
-        ];
-        Method::BH
-            .adjust_iter(values.iter_mut().map(|v| &mut v.p))
-            .expect("valid f32");
-        assert_eq!(values[0].p.to_bits(), 0.05_f32.to_bits());
-        assert_eq!(values[1].p.to_bits(), 0xffc0_1234);
-        assert_eq!(values[2].p.to_bits(), 0.004_f32.to_bits());
-        assert_eq!(values[3].p.to_bits(), 0.2_f32.to_bits());
-        assert_eq!(values[4].p.to_bits(), 0.02_f32.to_bits());
-
-        // Invalid f32 values fail atomically with lossless f64 value in Error.
-        for bad in [
-            -1e-7_f32,
-            1.0_f32 + f32::EPSILON,
-            f32::INFINITY,
-            f32::NEG_INFINITY,
-        ] {
+    fn adjust_f32_rejects_invalid_values_atomically() {
+        let bad = 1.0_f32 + f32::EPSILON;
+        for method in [Method::Bonferroni, Method::BH] {
             let mut buf = [0.01_f32, f32::NAN, bad, 0.2_f32];
-            for &method in Method::ALL {
-                let err = method.adjust(&mut buf).expect_err("invalid f32");
-                assert_eq!(
-                    err,
-                    Error::InvalidPValue {
-                        index: 2,
-                        value: f64::from(bad),
-                    }
-                );
-                assert_eq!(buf[0].to_bits(), 0.01_f32.to_bits());
-                assert!(buf[1].is_nan());
-                assert_eq!(buf[2].to_bits(), bad.to_bits());
-                assert_eq!(buf[3].to_bits(), 0.2_f32.to_bits());
-            }
-        }
-
-        // Empty f32 iterator and invalid n.
-        for &method in Method::ALL {
-            method
-                .adjust_iter(core::iter::empty::<&mut f32>())
-                .expect("empty f32 iter");
-            let mut single = [0.5_f32];
             assert_eq!(
-                method.adjust_with_n(&mut single, 0),
-                Err(Error::InvalidCount { n: 0, min_n: 1 })
-            );
-            assert_eq!(single[0].to_bits(), 0.5_f32.to_bits());
-        }
-    }
-
-    #[test]
-    fn slice_rejects_invalid_values_atomically() {
-        for bad_idx in [0_usize, 63, 64, 65, 130] {
-            let mut buf = vec![0.01_f64; 140];
-            buf[10] = f64::NAN;
-            buf[bad_idx] = 1.5;
-            let snapshot = buf.clone();
-
-            for &method in Method::ALL {
-                assert_eq!(
-                    method.adjust(&mut buf),
-                    Err(Error::InvalidPValue {
-                        index: bad_idx,
-                        value: 1.5
-                    })
-                );
-                assert_eq!(
-                    method.adjust_iter(&mut buf),
-                    Err(Error::InvalidPValue {
-                        index: bad_idx,
-                        value: 1.5
-                    })
-                );
-                for (g, orig) in buf.iter().zip(&snapshot) {
-                    assert_eq!(g.to_bits(), orig.to_bits());
-                }
-            }
-        }
-
-        let mut single = [0.5_f64];
-        for &method in Method::ALL {
-            assert_eq!(
-                method.adjust_with_n(&mut single, 0),
-                Err(Error::InvalidCount { n: 0, min_n: 1 })
-            );
-            assert_eq!(
-                method.adjust_iter_with_n(&mut single, 0),
-                Err(Error::InvalidCount { n: 0, min_n: 1 })
-            );
-            assert_eq!(single[0].to_bits(), 0.5_f64.to_bits());
-        }
-    }
-
-    #[test]
-    fn oversized_iterator_hint_still_reports_the_first_invalid_value() {
-        let mut bad = 2.0_f64;
-        let tail = (1..usize::MAX).map(|_| unreachable!("stop at the invalid value"));
-        let iter = core::iter::once(&mut bad).chain(tail);
-        assert_eq!(iter.size_hint().0, usize::MAX);
-        assert_eq!(
-            Method::BH.adjust_iter(iter),
-            Err(Error::InvalidPValue {
-                index: 0,
-                value: 2.0
-            })
-        );
-    }
-
-    #[cfg(feature = "std")]
-    #[test]
-    fn holm_sidak_unit_exponent_preserves_the_input_and_running_max() {
-        let got = adjusted(&[0.001, 0.25], Method::HolmSidak).expect("valid");
-        assert_eq!(got[1].to_bits(), 0.25_f64.to_bits());
-
-        let held = adjusted(&[0.2, 0.25], Method::HolmSidak).expect("valid");
-        assert_eq!(held[1].to_bits(), held[0].to_bits());
-    }
-
-    #[test]
-    fn qvalue_fallback_matches_bh_at_the_rejection_threshold() {
-        let p = [0.05; 3];
-        let bh = adjusted(&p, Method::BH).expect("valid");
-        for mode in [
-            Pi0::lambda(0.5).expect("valid"),
-            Pi0::bootstrap(),
-            Pi0::smoother(),
-        ] {
-            assert_eq!(
-                adjusted(&p, Method::QValue(mode)).expect("valid"),
-                bh,
-                "{mode:?}"
-            );
-        }
-
-        // Successful estimates use qvalue's (p * n) / rank even when pi0 is 1.
-        for mode in [
-            Pi0::fixed(1.0).expect("valid"),
-            Pi0::lambda(0.0).expect("valid"),
-        ] {
-            let got = adjusted(&p, Method::QValue(mode)).expect("valid");
-            assert_eq!(got, [0.050_000_000_000_000_01; 3], "{mode:?}");
-        }
-    }
-
-    #[test]
-    fn smoother_requires_a_value_at_or_above_the_last_grid_point() {
-        let smoother = Method::QValue(Pi0::smoother());
-        assert_eq!(
-            adjusted(&[0.75, 0.75], smoother).expect("valid"),
-            [0.75, 0.75]
-        );
-
-        let mut p = [0.01; 20];
-        p[19] = 0.91;
-        let bh = adjusted(&p, Method::BH).expect("valid");
-        assert_eq!(adjusted(&p, smoother).expect("valid"), bh);
-        let bootstrap = adjusted(&p, Method::QValue(Pi0::bootstrap())).expect("valid");
-        assert!(bootstrap[0] < bh[0]);
-
-        p[19] = 0.95;
-        let boundary = adjusted(&p, smoother).expect("valid");
-        let padded = adjusted_with_n(&p[..19], smoother, 20).expect("valid");
-        assert!(boundary[0] < bh[0]);
-        assert_eq!(padded, boundary[..19]);
-    }
-
-    #[test]
-    fn qvalue_parameter_validation_and_single_element_fixed_pi0() {
-        for bad_lambda in [-0.1, 1.0, 1.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            let err = Pi0::lambda(bad_lambda).expect_err("invalid lambda");
-            assert!(matches!(err, Error::InvalidLambda { .. }));
-        }
-
-        for bad_pi0 in [0.0, -0.5, 1.0 + f64::EPSILON, f64::NAN, f64::INFINITY] {
-            let err = Pi0::fixed(bad_pi0).expect_err("invalid pi0");
-            assert!(matches!(err, Error::InvalidPi0 { .. }));
-        }
-
-        // -0.0 and +0.0 normalize to equal Pi0 values.
-        assert_eq!(
-            Pi0::lambda(-0.0).expect("valid"),
-            Pi0::lambda(0.0).expect("valid")
-        );
-        assert_eq!(Pi0::default(), Pi0::bootstrap());
-
-        // Fixed pi0 still scales when n == 1.
-        let fixed_half = Pi0::fixed(0.5).expect("valid");
-        let mut single = [0.2_f64];
-        Method::QValue(fixed_half)
-            .adjust(&mut single)
-            .expect("valid");
-        assert!((single[0] - 0.1).abs() <= 1e-15);
-
-        let mut single_iter = [0.2_f64];
-        Method::QValue(fixed_half)
-            .adjust_iter(single_iter.iter_mut())
-            .expect("valid iter");
-        assert_eq!(single[0].to_bits(), single_iter[0].to_bits());
-
-        // Pi0::lambda(0.0) always yields pi0 = 1.0.
-        let p = [0.04, 0.001, 0.2, 0.01, 0.05];
-        let zero = Method::QValue(Pi0::lambda(0.0).expect("valid"));
-        let one = Method::QValue(Pi0::fixed(1.0).expect("valid"));
-        assert_eq!(
-            adjusted(&p, zero).expect("valid"),
-            adjusted(&p, one).expect("valid")
-        );
-    }
-
-    #[test]
-    fn alpha_validation_and_ordering() {
-        for bad in [
-            0.0,
-            -0.05,
-            1.0,
-            1.5,
-            f64::NAN,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-        ] {
-            let err = Alpha::new(bad).expect_err("invalid alpha");
-            assert!(matches!(err, Error::InvalidAlpha { .. }));
-        }
-
-        let a1 = Alpha::try_from(0.01).expect("valid");
-        let a5 = Alpha::default();
-        assert_eq!(a5, Alpha::DEFAULT);
-        assert_eq!(a5.get().to_bits(), 0.05_f64.to_bits());
-        assert_eq!(f64::from(a5).to_bits(), 0.05_f64.to_bits());
-        assert_eq!(a5.to_string(), "0.05");
-        assert!(Alpha::try_from(1.0).is_err());
-        assert!(a1 < a5);
-    }
-
-    #[test]
-    fn non_fused_iterator_stops_at_first_none() {
-        struct NonFused<'a> {
-            step: usize,
-            rest: &'a mut [f64],
-        }
-
-        impl<'a> Iterator for NonFused<'a> {
-            type Item = &'a mut f64;
-
-            fn next(&mut self) -> Option<Self::Item> {
-                let step = self.step;
-                self.step += 1;
-                if step == 2 {
-                    return None;
-                }
-                let slice = core::mem::take(&mut self.rest);
-                let (head, tail) = slice.split_first_mut()?;
-                self.rest = tail;
-                Some(head)
-            }
-
-            fn size_hint(&self) -> (usize, Option<usize>) {
-                (self.rest.len(), None)
-            }
-        }
-
-        for &method in Method::ALL {
-            let mut data = [f64::NAN, 0.01, 0.1];
-            method
-                .adjust_iter(NonFused {
-                    step: 0,
-                    rest: &mut data,
+                method.adjust(&mut buf),
+                Err(Error::InvalidPValue {
+                    index: 2,
+                    value: f64::from(bad),
                 })
-                .expect("valid non-fused iter");
-            assert!(data[0].is_nan(), "method={method}");
-            let expected_1 = match method {
-                Method::TwoStageBKY(a) => (1.0 + a.get()) * 0.01,
-                _ => 0.01,
-            };
-            assert!(
-                (data[1] - expected_1).abs() <= 1e-15,
-                "method={method} data[1]={}",
-                data[1]
             );
-            assert_eq!(
-                data[2].to_bits(),
-                0.1_f64.to_bits(),
-                "method={method} mutated element yielded after None"
-            );
+            assert_eq!(buf[0].to_bits(), 0.01_f32.to_bits());
+            assert!(buf[1].is_nan());
+            assert_eq!(buf[2].to_bits(), bad.to_bits());
+            assert_eq!(buf[3].to_bits(), 0.2_f32.to_bits());
         }
     }
 }

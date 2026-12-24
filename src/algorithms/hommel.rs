@@ -186,9 +186,7 @@ mod tests {
 
     fn run_hommel(input: &[f64], n: usize) -> Vec<f64> {
         let mut out = input.to_vec();
-        let mut slots: Vec<&mut f64> = out.iter_mut().collect();
-        slots.sort_unstable_by_key(|s| (**s).abs().to_bits());
-        hommel_impl(&mut slots, n);
+        hommel(out.iter_mut(), Some(n)).expect("valid p-values");
         out
     }
 
@@ -280,12 +278,16 @@ mod tests {
     }
 
     #[test]
-    fn fast_matches_definition_on_unit_and_subnormal_cases() {
+    fn hommel_matches_definition_on_standard_and_padded_inputs() {
         assert_fast_matches_definition(&[0.04, 0.001, 0.2, 0.01, 0.05], 5);
         assert_fast_matches_definition(&[0.04, 0.001, 0.2, 0.01, 0.05], 12);
         assert_fast_matches_definition(&[0.2], 5);
         assert_fast_matches_definition(&[0.0, 0.0, 0.5, 1.0], 4);
         assert_fast_matches_definition(&[0.03, 0.03, 0.03, 0.03], 6);
+    }
+
+    #[test]
+    fn hommel_matches_definition_on_subnormal_inputs() {
         assert_fast_matches_definition(
             &[
                 f64::from_bits(1),
@@ -308,21 +310,26 @@ mod tests {
     }
 
     #[test]
-    fn n_equals_two_delegates_to_hochberg_and_pad_branch_matches() {
+    fn hommel_n_equals_two_delegates_to_hochberg() {
         assert_fast_matches_definition(&[0.02, 0.04], 2);
         assert_fast_matches_definition(&[0.02], 2);
+    }
+
+    #[test]
+    fn hommel_handles_padded_inputs_past_hull() {
         assert_fast_matches_definition(&[0.6, 0.9], 5);
         assert_fast_matches_definition(&[0.2, 0.8], 4);
     }
 
     #[test]
-    fn huge_n_and_overshoot_guard_and_hull_compaction() {
-        // n = 1_000_000_000 with lp = 2 must run in O(lp) time and space.
+    fn hommel_handles_huge_n_in_linear_space() {
         let got = run_hommel(&[1e-12, 1e-10], 1_000_000_000);
         assert!((got[0] - 1e-3).abs() <= 1e-12);
         assert!((got[1] - 0.099_999_999_9).abs() <= 1e-12);
+    }
 
-        // Denominators where `(j * (1.0 / j))` can round above 1.0 without guard.
+    #[test]
+    fn hommel_clamps_rounding_overshoot_to_one() {
         for size in [7_usize, 29, 41, 49, 55] {
             let mut ones = vec![1.0_f64; size];
             ones[0] = 1.0 / (size as f64);
@@ -330,8 +337,10 @@ mod tests {
                 assert!((0.0..=1.0).contains(&val), "size={size} val={val:?}");
             }
         }
+    }
 
-        // Large skewed input exercises hull compaction (`head >= 64`).
+    #[test]
+    fn hommel_compacts_hull_on_large_skewed_input() {
         let mut state: u64 = 0x1234_5678_9ABC_DEF0;
         let mut input = Vec::with_capacity(2000);
         for _ in 0..2000_usize {
@@ -368,25 +377,6 @@ mod tests {
             let got = run_hommel(&p, n);
             let expected = hommel_definition(&p, n);
             prop_assert_eq!(got, expected);
-        }
-
-        #[test]
-        fn n_equals_two_matches_hochberg_prop(
-            a in 0.0_f64..=1.0_f64,
-            b in 0.0_f64..=1.0_f64,
-        ) {
-            let mut homm = [a, b];
-            let mut h_slots: Vec<&mut f64> = homm.iter_mut().collect();
-            h_slots.sort_unstable_by_key(|s| (**s).abs().to_bits());
-            hommel_impl(&mut h_slots, 2);
-
-            let mut hoch = [a, b];
-            let mut c_slots: Vec<&mut f64> = hoch.iter_mut().collect();
-            c_slots.sort_unstable_by_key(|s| (**s).abs().to_bits());
-            hochberg_impl(&mut c_slots, 2);
-
-            prop_assert_eq!(homm[0].to_bits(), hoch[0].to_bits());
-            prop_assert_eq!(homm[1].to_bits(), hoch[1].to_bits());
         }
     }
 }

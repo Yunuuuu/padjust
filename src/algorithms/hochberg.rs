@@ -25,29 +25,33 @@ pub(super) fn hochberg_impl<T: Float>(slots: &mut [&mut T], n: usize) {
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec::Vec;
-
     use super::*;
 
-    fn run_sorted(sorted_input: &[f64], n: usize) -> Vec<f64> {
-        let mut buf = sorted_input.to_vec();
-        let mut slots: Vec<&mut f64> = buf.iter_mut().collect();
-        hochberg_impl(&mut slots, n);
-        buf
-    }
-
     #[test]
-    fn enforces_reverse_cummin_and_supports_larger_n() {
-        // Reverse pass: 1 * 0.05 = 0.05; 2 * 0.04 = 0.08 -> pulled down to 0.05; 3 * 0.01 = 0.03
-        let got = run_sorted(&[0.01, 0.04, 0.05], 3);
+    fn hochberg_enforces_step_up_cummin() {
+        // Reverse pass: 1 * 0.05 = 0.05; 2 * 0.04 = 0.08 -> pulled to 0.05; 3 * 0.01 = 0.03
+        let mut got = [0.01_f64, 0.04, 0.05];
+        hochberg(got.iter_mut(), None).expect("valid p-values");
         let want = [0.03, 0.05, 0.05];
         for (g, w) in got.iter().zip(want) {
             assert!((g - w).abs() <= 1e-15, "got {g}, want {w}");
         }
+    }
 
-        // n > lp: multipliers are (5 - 2 + 1) = 4 for largest, 5 for smallest.
-        let padded = run_sorted(&[0.05, 0.3], 5);
+    #[test]
+    fn hochberg_supports_n_greater_than_len() {
+        // Multipliers are 4 for largest, 5 for smallest.
+        let mut padded = [0.05_f64, 0.3];
+        hochberg(padded.iter_mut(), Some(5)).expect("valid p-values");
         assert!((padded[0] - 0.25).abs() <= 1e-15);
-        assert!((padded[1] - 1.0).abs() <= 1e-15);
+        assert_eq!(padded[1].to_bits(), 1.0_f64.to_bits());
+    }
+
+    #[test]
+    fn hochberg_f32_uses_n_beyond_f32_integer_precision() {
+        let n = (1 << 24) + 1;
+        let mut p = [3.0_f32 * 2.0_f32.powi(-28)];
+        hochberg(p.iter_mut(), Some(n)).expect("valid f32");
+        assert_eq!(p[0].to_bits(), 0.187_500_01_f32.to_bits());
     }
 }

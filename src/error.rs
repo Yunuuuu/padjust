@@ -52,3 +52,51 @@ pub enum Error {
         value: f64,
     },
 }
+
+#[cfg(test)]
+mod tests {
+    use alloc::borrow::ToOwned;
+    use alloc::string::ToString;
+
+    use super::*;
+
+    #[test]
+    fn error_variants_format_actionable_messages_and_implement_error() {
+        let cases: &[(Error, &str)] = &[
+            (
+                Error::InvalidPValue {
+                    index: 1,
+                    value: 1.5,
+                },
+                "p-value at index 1 (1.5) must be in [0.0, 1.0]",
+            ),
+            (
+                Error::InvalidCount { n: 2, min_n: 3 },
+                "comparison count (2) must be at least the number of non-NaN p-values (3)",
+            ),
+            (
+                Error::ParseMethod {
+                    input: "unknown".to_owned(),
+                },
+                "unknown p-value adjustment method: \"unknown\"",
+            ),
+            (
+                Error::InvalidLambda { value: 1.0 },
+                "q-value lambda (1) must be in [0.0, 1.0)",
+            ),
+            (
+                Error::InvalidPi0 { value: 0.0 },
+                "q-value pi0 (0) must be in (0.0, 1.0]",
+            ),
+            (
+                Error::InvalidAlpha { value: 1.0 },
+                "significance level alpha (1) must be in (0.0, 1.0)",
+            ),
+        ];
+
+        for (err, expected) in cases {
+            assert_eq!(err.to_string(), *expected);
+            let _: &dyn core::error::Error = err;
+        }
+    }
+}

@@ -262,3 +262,136 @@ fn max_non_nan(a: f64, b: f64) -> f64 {
 fn sidak_scale(p: f64, exp: f64) -> f64 {
     clamp_one(-((-p).ln_1p() * exp).exp_m1())
 }
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+
+    use super::*;
+
+    #[test]
+    fn validate_slice_counts_non_nan_across_chunk_boundaries() {
+        let mut buf = vec![0.25_f64; 140];
+        buf[0] = f64::NAN;
+        buf[63] = f64::NAN;
+        buf[64] = -0.0;
+        buf[139] = f64::NAN;
+
+        assert_eq!(validate_slice(&buf), Ok(137));
+    }
+
+    #[test]
+    fn validate_slice_reports_first_invalid_index_across_chunk_boundaries() {
+        for bad_idx in [0_usize, 63, 64, 65, 130] {
+            let mut buf = vec![0.01_f64; 140];
+            buf[10] = f64::NAN;
+            buf[bad_idx] = 1.5;
+
+            assert_eq!(
+                validate_slice(&buf),
+                Err(Error::InvalidPValue {
+                    index: bad_idx,
+                    value: 1.5,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_n_defaults_to_non_nan_count_and_rejects_smaller_n() {
+        assert_eq!(resolve_n(None, 4), Ok(4));
+        assert_eq!(resolve_n(Some(4), 4), Ok(4));
+        assert_eq!(resolve_n(Some(10), 4), Ok(10));
+        assert_eq!(resolve_n(Some(0), 0), Ok(0));
+        assert_eq!(
+            resolve_n(Some(2), 3),
+            Err(Error::InvalidCount { n: 2, min_n: 3 })
+        );
+    }
+
+    #[test]
+    fn collect_iter_handles_oversized_size_hint_without_panicking() {
+        let mut bad = 2.0_f64;
+        let tail = (1..usize::MAX).map(|_| unreachable!("stop at the invalid value"));
+        let iter = core::iter::once(&mut bad).chain(tail);
+        assert_eq!(iter.size_hint().0, usize::MAX);
+
+        assert_eq!(
+            collect_iter(iter),
+            Err(Error::InvalidPValue {
+                index: 0,
+                value: 2.0,
+            })
+        );
+    }
+
+    #[test]
+    fn collect_iter_stops_at_first_none_for_non_fused_iterators() {
+        struct NonFused<'a> {
+            step: usize,
+            rest: &'a mut [f64],
+        }
+
+        impl<'a> Iterator for NonFused<'a> {
+            type Item = &'a mut f64;
+
+            fn next(&mut self) -> Option<Self::Item> {
+                let step = self.step;
+                self.step += 1;
+                if step == 2 {
+                    return None;
+                }
+                let slice = core::mem::take(&mut self.rest);
+                let (head, tail) = slice.split_first_mut()?;
+                self.rest = tail;
+                Some(head)
+            }
+
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                (self.rest.len(), None)
+            }
+        }
+
+        let mut data = [f64::NAN, 0.01, 0.1];
+        let slots = collect_iter(NonFused {
+            step: 0,
+            rest: &mut data,
+        })
+        .expect("valid prefix before None");
+
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots[0].to_bits(), 0.01_f64.to_bits());
+        assert_eq!(data[2].to_bits(), 0.1_f64.to_bits());
+    }
+
+    #[test]
+    fn collect_iter_grows_when_size_hint_is_zero() {
+        let mut items = [
+            (true, 0.01_f64),
+            (false, 2.5),
+            (true, f64::NAN),
+            (true, 0.04),
+        ];
+        let filtered = items.iter_mut().filter(|(keep, _)| *keep).map(|(_, p)| p);
+        assert_eq!(filtered.size_hint().0, 0);
+
+        let slots = collect_iter(filtered).expect("valid filtered items");
+        let collected: Vec<f64> = slots.iter().map(|s| **s).collect();
+        assert_eq!(collected, [0.01, 0.04]);
+    }
+
+    #[test]
+    fn sort_slots_orders_ascending_and_normalizes_negative_zero() {
+        let mut values = [0.2_f64, -0.0, 0.0, 0.01, 1.0];
+        let mut slots: Vec<&mut f64> = values.iter_mut().collect();
+        sort_slots(&mut slots);
+
+        let ordered: Vec<f64> = slots.iter().map(|s| **s).collect();
+        assert_eq!(ordered[0].abs().to_bits(), 0.0_f64.to_bits());
+        assert_eq!(ordered[1].abs().to_bits(), 0.0_f64.to_bits());
+        assert_eq!(
+            ordered[2..].iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+            [0.01_f64, 0.2, 1.0].map(f64::to_bits)
+        );
+    }
+}
