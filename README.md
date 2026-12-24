@@ -51,7 +51,7 @@ assert_eq!(method.to_string(), "BH");
 
 ## R compatibility
 
-Methods shared with R's `stats::p.adjust` [match its results](tests/r.rs).
+Methods shared with R's `stats::p.adjust` match its results.
 `NaN` values stay in place and do not count toward the default `n`.
 
 ## `no_std`
