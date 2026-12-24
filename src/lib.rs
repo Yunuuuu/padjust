@@ -212,18 +212,18 @@ impl Method {
         match self {
             Self::None => Self::apply_none(p, explicit_n),
             Self::Bonferroni => Self::apply_bonferroni(p, explicit_n),
-            _ => self.apply_ranked(p.iter_mut(), explicit_n),
+            _ => self.apply_iter_by_sorting(p.iter_mut(), explicit_n),
         }
     }
 
     fn apply_none<T: Float>(p: &[T], explicit_n: Option<usize>) -> Result<(), Error> {
-        let non_nan_len = validate(p.iter().copied())?;
+        let non_nan_len = validate_slice(p)?;
         resolve_n(explicit_n, non_nan_len)?;
         Ok(())
     }
 
     fn apply_bonferroni<T: Float>(p: &mut [T], explicit_n: Option<usize>) -> Result<(), Error> {
-        let non_nan_len = validate(p.iter().copied())?;
+        let non_nan_len = validate_slice(p)?;
         let n = resolve_n(explicit_n, non_nan_len)?;
         if n <= 1 || non_nan_len == 0 {
             return Ok(());
@@ -310,7 +310,7 @@ impl Method {
         match self {
             Self::None => Self::apply_iter_none(iter, explicit_n),
             Self::Bonferroni => Self::apply_iter_bonferroni(iter, explicit_n),
-            _ => self.apply_ranked(iter, explicit_n),
+            _ => self.apply_iter_by_sorting(iter, explicit_n),
         }
     }
 
@@ -319,7 +319,7 @@ impl Method {
         T: Float + 'a,
         I: Iterator<Item = &'a mut T>,
     {
-        let non_nan_len = validate(iter.map(|s| *s))?;
+        let non_nan_len = validate_iter(iter.map(|s| *s))?;
         resolve_n(explicit_n, non_nan_len)?;
         Ok(())
     }
@@ -329,7 +329,7 @@ impl Method {
         T: Float + 'a,
         I: Iterator<Item = &'a mut T>,
     {
-        let mut slots = collect_validated_slots(iter)?;
+        let mut slots = collect_iter(iter)?;
         let non_nan_len = slots.len();
         let n = resolve_n(explicit_n, non_nan_len)?;
         if n <= 1 || non_nan_len == 0 {
@@ -339,12 +339,16 @@ impl Method {
         Ok(())
     }
 
-    fn apply_ranked<'a, T, I>(self, iter: I, explicit_n: Option<usize>) -> Result<(), Error>
+    fn apply_iter_by_sorting<'a, T, I>(
+        self,
+        iter: I,
+        explicit_n: Option<usize>,
+    ) -> Result<(), Error>
     where
         T: Float + 'a,
         I: Iterator<Item = &'a mut T>,
     {
-        let mut slots = collect_validated_slots(iter)?;
+        let mut slots = collect_iter(iter)?;
         let non_nan_len = slots.len();
         let n = resolve_n(explicit_n, non_nan_len)?;
         if n <= 1 || non_nan_len == 0 {
@@ -429,7 +433,56 @@ fn resolve_n(explicit_n: Option<usize>, non_nan_len: usize) -> Result<usize, Err
     }
 }
 
-fn validate<T: Float, I: Iterator<Item = T>>(iter: I) -> Result<usize, Error> {
+fn validate_slice<T: Float>(p: &[T]) -> Result<usize, Error> {
+    // Fixed chunk size keeps the inner loop branchless (no early return) so
+    // LLVM can auto-vectorize validation and non-NaN counting.
+    const CHUNK: usize = 64;
+
+    let mut non_nan_len = 0_usize;
+    let chunks = p.chunks_exact(CHUNK);
+    let remainder = chunks.remainder();
+
+    for (chunk_idx, chunk) in chunks.enumerate() {
+        let mut chunk_non_nan = 0_usize;
+        let mut has_invalid = false;
+        for &value in chunk {
+            // Ordered comparisons return false for NaN, so `< 0.0` or `> 1.0`
+            // flags exactly non-NaN out-of-range values (including ±inf).
+            has_invalid |= value < T::ZERO;
+            has_invalid |= value > T::ONE;
+            chunk_non_nan += usize::from(!value.is_nan());
+        }
+        if has_invalid {
+            // Cold path: rescan the failing chunk to report the first bad index.
+            let base = chunk_idx * CHUNK;
+            for (offset, &value) in chunk.iter().enumerate() {
+                if value < T::ZERO || value > T::ONE {
+                    return Err(Error::InvalidPValue {
+                        index: base + offset,
+                        value: value.into(),
+                    });
+                }
+            }
+            unreachable!();
+        }
+        non_nan_len += chunk_non_nan;
+    }
+
+    let base = p.len() - remainder.len();
+    for (offset, &value) in remainder.iter().enumerate() {
+        if (T::ZERO..=T::ONE).contains(&value) {
+            non_nan_len += 1;
+        } else if !value.is_nan() {
+            return Err(Error::InvalidPValue {
+                index: base + offset,
+                value: value.into(),
+            });
+        }
+    }
+    Ok(non_nan_len)
+}
+
+fn validate_iter<T: Float, I: Iterator<Item = T>>(iter: I) -> Result<usize, Error> {
     let mut non_nan_len = 0_usize;
     for (index, value) in iter.enumerate() {
         if (T::ZERO..=T::ONE).contains(&value) {
@@ -444,7 +497,7 @@ fn validate<T: Float, I: Iterator<Item = T>>(iter: I) -> Result<usize, Error> {
     Ok(non_nan_len)
 }
 
-fn collect_validated_slots<'a, T, I>(mut iter: I) -> Result<Vec<&'a mut T>, Error>
+fn collect_iter<'a, T, I>(mut iter: I) -> Result<Vec<&'a mut T>, Error>
 where
     T: Float + 'a,
     I: Iterator<Item = &'a mut T>,
