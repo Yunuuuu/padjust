@@ -174,7 +174,11 @@ where
     let ptr = slots.as_mut_ptr();
     while len < cap {
         let Some(slot) = iter.next() else {
-            break;
+            // SAFETY: Elements `0..len` were initialized above and `len <= cap <= slots.capacity()`.
+            unsafe { slots.set_len(len) };
+            // Return immediately instead of breaking into the fallback loop so
+            // non-fused iterators are never polled again after yielding `None`.
+            return Ok(slots);
         };
         let value = *slot;
         if (T::ZERO..=T::ONE).contains(&value) {

@@ -74,10 +74,21 @@ r_twostage <- function(p, n, alpha, bky) {
   if (lp == 0) return(out)
   fact <- if (bky) 1 + alpha else 1
   alpha_prime <- alpha / fact
-  bh <- p.adjust(p, method = "BH", n = n)
-  r1 <- sum(bh[ok] <= alpha_prime)
-  scale <- if (r1 == 0 || r1 == n) fact else fact * ((n - r1) / n)
-  out[ok] <- pmin(1, scale * bh[ok])
+  po <- p[ok]
+  o <- order(po)
+  ro <- order(o)
+  ps <- po[o]
+  ecdf <- seq_len(lp) / n
+  rej <- which(ps <= ecdf * alpha_prime)
+  r1 <- if (length(rej) > 0) max(rej) else 0L
+  bh <- pmin(1, rev(cummin(rev(ps / ecdf))))
+  if (r1 > 0 && r1 < n) {
+    bh <- bh * ((n - r1) / n)
+  }
+  if (bky) {
+    bh <- pmin(1, bh * fact)
+  }
+  out[ok] <- bh[ro]
   out
 }
 

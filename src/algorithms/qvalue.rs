@@ -122,12 +122,18 @@ impl Hash for Pi0 {
     }
 }
 
-/// Default 19-point tuning grid `seq(0.05, 0.95, 0.05)` matching Bioconductor
-/// `qvalue::pi0est`.
-const LAMBDA_GRID: [f64; 19] = [
-    0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80,
-    0.85, 0.90, 0.95,
-];
+/// Default 19-point tuning grid matching R's `seq(0.05, 0.95, 0.05)` bit-for-bit
+/// (`0.05 + i * 0.05` for `i = 0..18`, with the endpoint exact at `0.95`).
+const LAMBDA_GRID: [f64; 19] = {
+    let mut grid = [0.0; 19];
+    let mut i = 0;
+    while i < 18 {
+        grid[i] = 0.05 + (i as f64) * 0.05;
+        i += 1;
+    }
+    grid[18] = 0.95;
+    grid
+};
 
 /// Exact linear smoother weights evaluating R's
 /// `predict(smooth.spline(seq(0.05, 0.95, 0.05), pi0, df = 3), x = 0.95)$y`.
@@ -178,11 +184,19 @@ fn grid_counts_and_pi0<T: Float>(sorted: &[&mut T], n: usize) -> ([usize; 19], [
     (counts, pi0_grid)
 }
 
-/// Computes `quantile(pi0_grid, probs = 0.1)` using R's default `type = 7`
-/// linear interpolation over 19 elements (`h = 18 * 0.1 = 1.8`).
+/// Computes `quantile(pi0_grid, probs = 0.1)` matching R's `stats:::quantile.default`
+/// (`type = 7`) operation order (`(1 - h) * lo + h * hi` with `h = (1 + 18 * 0.1) - 2`).
 fn quantile_10_of_19(mut values: [f64; 19]) -> f64 {
     values.sort_unstable_by(f64::total_cmp);
-    values[1] + 0.8 * (values[2] - values[1])
+    let lo = values[1];
+    let hi = values[2];
+    if hi.to_bits() == lo.to_bits() {
+        lo
+    } else {
+        let index = 1.0 + 18.0 * 0.1;
+        let h = index - 2.0;
+        (1.0 - h) * lo + h * hi
+    }
 }
 
 /// Estimates `pi0` in `(0.0, 1.0]`, falling back conservatively to `1.0` (BH)
@@ -192,19 +206,22 @@ fn estimate_pi0<T: Float>(sorted: &[&mut T], n: usize, mode: Pi0) -> f64 {
         Pi0Kind::Fixed(pi0) => return pi0,
         Pi0Kind::Lambda(lambda) => {
             let w = count_at_least(sorted, n, lambda);
-            (w as f64) / ((n as f64) * (1.0 - lambda))
+            ((w as f64) / (n as f64)) / (1.0 - lambda)
         }
         Pi0Kind::Bootstrap => {
             let (counts, pi0_grid) = grid_counts_and_pi0(sorted, n);
             let min_pi0 = quantile_10_of_19(pi0_grid);
             let nf = n as f64;
+            let nf_sq = nf * nf;
 
             let mut best_mse = f64::INFINITY;
             let mut best_pi0 = 1.0_f64;
             for j in 0..LAMBDA_GRID.len() {
                 let w = counts[j] as f64;
-                let denom = nf * (1.0 - LAMBDA_GRID[j]);
-                let var = (w / (denom * denom)) * (1.0 - w / nf);
+                let one_minus_l = 1.0 - LAMBDA_GRID[j];
+                // Match Bioconductor `qvalue::pi0est`:
+                // `(W / (m^2 * (1 - lambda)^2)) * (1 - W / m) + (pi0 - minpi0)^2`.
+                let var = (w / (nf_sq * (one_minus_l * one_minus_l))) * (1.0 - w / nf);
                 let bias = pi0_grid[j] - min_pi0;
                 let mse = var + bias * bias;
                 if mse < best_mse {
@@ -245,17 +262,16 @@ fn qvalue_impl<T: Float>(slots: &mut [&mut T], n: usize, mode: Pi0) {
     }
     let pi0 = estimate_pi0(slots, n, mode);
     let pi0_t = T::from_f64(pi0);
-    let qn = pi0_t * T::from_usize(n);
+    let nf = T::from_usize(n);
 
     let lp = slots.len();
-    // Upper bound is `pi0` (the estimated FDR when all `n` hypotheses are
-    // rejected), which also accounts for `n - lp` implicit trailing ones.
-    let mut running_min = pi0_t;
+    // Match Bioconductor `qvalue::qvalue`:
+    // `pi0 * pmin(1, cummin(p * n / rank))` in descending order.
+    let mut running_min = T::ONE;
     for (step, slot) in slots.iter_mut().rev().enumerate() {
-        // Storey (2002): q_(k) = min(pi0, min_{r >= k} (pi0 * n / r) * p_(r))
         let rank = T::from_usize(lp - step);
-        running_min = min_non_nan(running_min, (qn / rank) * **slot);
-        **slot = running_min;
+        running_min = min_non_nan(running_min, (**slot * nf) / rank);
+        **slot = pi0_t * running_min;
     }
 }
 
@@ -309,6 +325,18 @@ mod tests {
         for (g, w) in got_fb.iter().zip(want_fb) {
             assert_eq!(g.to_bits(), w.to_bits());
         }
+
+        // Exact threshold parity with Bioconductor `qvalue::qvalue`:
+        // `0.8 * ((0.0625 * 3) / 3) == 0.05` (all 3 significant at <= 0.05).
+        let got_thresh = run_qvalue(
+            &[0.0625, 0.0625, 0.0625],
+            3,
+            Pi0::fixed(0.8).expect("valid"),
+        );
+        assert_eq!(got_thresh.iter().filter(|&&x| x <= 0.05).count(), 3);
+        for &g in &got_thresh {
+            assert_eq!(g.to_bits(), 0.05_f64.to_bits());
+        }
     }
 
     #[test]
@@ -332,5 +360,17 @@ mod tests {
         assert!((pi0_boot - 0.6).abs() < 0.05, "pi0_boot={pi0_boot}");
         assert!((pi0_smooth - 0.6).abs() < 0.05, "pi0_smooth={pi0_smooth}");
         assert!((pi0_half - 0.6).abs() < 0.05, "pi0_half={pi0_half}");
+
+        // Exact parity with Bioconductor `qvalue 2.46.0` on boundary-sensitive input
+        // where `seq(0.05, 0.95, 0.05)[3]` is `0.15000000000000002` (> 0.15).
+        let got_bioc = run_qvalue(&[0.041, 0.15, 1.0], 3, Pi0::bootstrap());
+        let want_bioc = [
+            0.048_235_294_117_647_064,
+            0.088_235_294_117_647_06,
+            0.392_156_862_745_098_1,
+        ];
+        for (g, w) in got_bioc.iter().zip(want_bioc) {
+            assert!((g - w).abs() <= 1e-15, "got {g:.17e}, want {w:.17e}");
+        }
     }
 }

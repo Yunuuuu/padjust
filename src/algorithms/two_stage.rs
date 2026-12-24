@@ -123,34 +123,46 @@ impl Hash for Alpha {
 fn two_stage_impl<T: Float>(slots: &mut [&mut T], n: usize, alpha: Alpha, bky: bool) {
     let a = alpha.get();
     let fact = if bky { 1.0 + a } else { 1.0 };
-    let alpha_prime = T::from_f64(a / fact);
+    let alpha_prime = a / fact;
 
-    // Stage 1: standard BH step-up at level `alpha_prime` to count rejections `r1`.
+    // Stage 1: standard BH step-up at level `alpha_prime` to count rejections
+    // `r1`. Match `statsmodels`'s `fdrcorrection` / `fdrcorrection_twostage`:
+    // compare raw p-values against `(rank / n) * alpha_prime` in `f64`, and
+    // compute BH values as `min(1, cummin_rev(p / (rank / n)))`.
     let lp = slots.len();
     let nf = T::from_usize(n);
+    let nf64 = n as f64;
     let mut running_min = T::ONE;
     let mut r1 = 0_usize;
     for (step, slot) in slots.iter_mut().rev().enumerate() {
         let rank_usize = lp - step;
-        let rank = T::from_usize(rank_usize);
-        running_min = min_non_nan(running_min, (nf / rank) * **slot);
-        **slot = running_min;
-        if r1 == 0 && running_min <= alpha_prime {
+        let raw_p = **slot;
+        let ecdffactor_f64 = (rank_usize as f64) / nf64;
+        if r1 == 0 && raw_p.into() <= ecdffactor_f64 * alpha_prime {
             r1 = rank_usize;
         }
+        let ecdffactor = T::from_usize(rank_usize) / nf;
+        running_min = min_non_nan(running_min, raw_p / ecdffactor);
+        **slot = running_min;
     }
 
-    // Stage 2: scale BH adjusted values by `fact` (if r1 == 0 or r1 == n) or
-    // `fact * (n - r1) / n` (if 0 < r1 < n), then clamp to 1.0.
-    let scale = if r1 == 0 || r1 == n {
-        T::from_f64(fact)
-    } else {
-        let m0 = (n - r1) as f64;
-        T::from_f64(fact * (m0 / (n as f64)))
-    };
+    // Stage 2: scale BH adjusted values by `(n - r1) / n` (if 0 < r1 < n) and
+    // then separately by `1 + alpha` for BKY (matching statsmodels's sequential
+    // multiplication order), clamping to 1.0.
+    let m0_ratio = (r1 > 0 && r1 < n).then(|| T::from_f64(((n - r1) as f64) / nf64));
+    let bky_fact = bky.then(|| T::from_f64(fact));
 
-    for slot in slots.iter_mut() {
-        **slot = min_non_nan(T::ONE, scale * **slot);
+    if m0_ratio.is_some() || bky_fact.is_some() {
+        for slot in slots.iter_mut() {
+            let mut val = **slot;
+            if let Some(ratio) = m0_ratio {
+                val = val * ratio;
+            }
+            if let Some(f) = bky_fact {
+                val = min_non_nan(T::ONE, val * f);
+            }
+            **slot = val;
+        }
     }
 }
 
@@ -242,6 +254,33 @@ mod tests {
         for i in 0..3 {
             assert!((tsbh_all[i] - bh_all[i]).abs() <= 1e-15);
             assert!((tsbky_all[i] - 1.05 * bh_all[i]).abs() <= 1e-15);
+        }
+
+        // Boundary cases matching statsmodels 0.15.0 exact rejection decisions at alpha = 0.05:
+        // 1) TSBH: 7 copies of 0.035 + 3 copies of 0.1 -> r1 = 0, adjusted > 0.05 (0 significant).
+        let boundary_bh = [
+            0.035, 0.035, 0.035, 0.035, 0.035, 0.035, 0.035, 0.1, 0.1, 0.1,
+        ];
+        let tsbh_b = run(&boundary_bh, 10, 0.05, false);
+        assert_eq!(tsbh_b.iter().filter(|&&x| x <= 0.05).count(), 0);
+        for &g in &tsbh_b[..7] {
+            assert_eq!(g.to_bits(), (0.035_f64 / (7.0 / 10.0)).to_bits());
+        }
+        for &g in &tsbh_b[7..] {
+            assert_eq!(g.to_bits(), 0.1_f64.to_bits());
+        }
+
+        // 2) TSBKY: 21 copies of 0.04 + 4 copies of 0.1 -> r1 = 0, adjusted > 0.05 (0 significant).
+        let mut boundary_bky = [0.04_f64; 25];
+        boundary_bky[21..].fill(0.1);
+        let tsbky_b = run(&boundary_bky, 25, 0.05, true);
+        assert_eq!(tsbky_b.iter().filter(|&&x| x <= 0.05).count(), 0);
+        let want_bky_head = (0.04_f64 / (21.0 / 25.0)) * 1.05;
+        for &g in &tsbky_b[..21] {
+            assert_eq!(g.to_bits(), want_bky_head.to_bits());
+        }
+        for &g in &tsbky_b[21..] {
+            assert_eq!(g.to_bits(), (0.1_f64 * 1.05).to_bits());
         }
     }
 }

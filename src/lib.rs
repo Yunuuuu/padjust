@@ -1441,4 +1441,57 @@ mod tests {
         assert!(Alpha::try_from(1.0).is_err());
         assert!(a1 < a5);
     }
+
+    #[test]
+    fn non_fused_iterator_stops_at_first_none() {
+        struct NonFused<'a> {
+            step: usize,
+            rest: &'a mut [f64],
+        }
+
+        impl<'a> Iterator for NonFused<'a> {
+            type Item = &'a mut f64;
+
+            fn next(&mut self) -> Option<Self::Item> {
+                let step = self.step;
+                self.step += 1;
+                if step == 2 {
+                    return None;
+                }
+                let slice = core::mem::take(&mut self.rest);
+                let (head, tail) = slice.split_first_mut()?;
+                self.rest = tail;
+                Some(head)
+            }
+
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                (self.rest.len(), None)
+            }
+        }
+
+        for &method in Method::ALL {
+            let mut data = [f64::NAN, 0.01, 0.1];
+            method
+                .adjust_iter(NonFused {
+                    step: 0,
+                    rest: &mut data,
+                })
+                .expect("valid non-fused iter");
+            assert!(data[0].is_nan(), "method={method}");
+            let expected_1 = match method {
+                Method::TwoStageBKY(a) => (1.0 + a.get()) * 0.01,
+                _ => 0.01,
+            };
+            assert!(
+                (data[1] - expected_1).abs() <= 1e-15,
+                "method={method} data[1]={}",
+                data[1]
+            );
+            assert_eq!(
+                data[2].to_bits(),
+                0.1_f64.to_bits(),
+                "method={method} mutated element yielded after None"
+            );
+        }
+    }
 }

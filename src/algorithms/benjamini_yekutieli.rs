@@ -11,17 +11,17 @@ where
 }
 
 fn benjamini_yekutieli_impl<T: Float>(slots: &mut [&mut T], n: usize) {
-    // Fast2Sum (valid since `sum >= 1.0 > term` for k >= 2) computes the
-    // harmonic number H_n = sum_{k=1..=n} (1 / k) to full scalar precision.
-    let mut sum = T::ONE;
-    let mut comp = T::ZERO;
+    // Fast2Sum in `f64` (valid since `sum >= 1.0 > term` for k >= 2) computes
+    // H_n = sum_{k=1..=n} (1 / k) accurately even when `T` is `f32` and `n` is large.
+    let mut sum = 1.0_f64;
+    let mut comp = 0.0_f64;
     for k in 2..=n {
-        let term = T::ONE / T::from_usize(k);
+        let term = 1.0_f64 / (k as f64);
         let next = sum + term;
         comp += (sum - next) + term;
         sum = next;
     }
-    let qn = (sum + comp) * T::from_usize(n);
+    let qn = T::from_f64((sum + comp) * (n as f64));
 
     let lp = slots.len();
     let mut running_min = T::ONE;
@@ -67,5 +67,23 @@ mod tests {
         for (g, w) in large.iter().zip(want_large) {
             assert_eq!(g.to_bits(), w.to_bits());
         }
+
+        // Large-n f32 precision must match f64 rather than drifting in f32 harmonic sum.
+        let n_big = 2_000_000_usize;
+        let mut p32 = [1.5e-9_f32];
+        let mut slots32: Vec<&mut f32> = p32.iter_mut().collect();
+        benjamini_yekutieli_impl(&mut slots32, n_big);
+
+        let mut p64 = [f64::from(1.5e-9_f32)];
+        let mut slots64: Vec<&mut f64> = p64.iter_mut().collect();
+        benjamini_yekutieli_impl(&mut slots64, n_big);
+
+        let rel_err = (f64::from(p32[0]) - p64[0]).abs() / p64[0];
+        assert!(
+            rel_err < 1e-6,
+            "f32={} vs f64={} (rel_err={rel_err:.3e})",
+            p32[0],
+            p64[0]
+        );
     }
 }
