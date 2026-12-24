@@ -355,16 +355,13 @@ mod tests {
     }
 
     #[test]
-    fn hommel_clamps_rounding_overshoot_to_one() {
-        // `(size as f64) * (1.0 / size as f64)` can round to 1.0 + 1 ULP; clamp keeps all values in [0, 1].
-        for size in [7_usize, 29, 41, 49, 55] {
-            let mut p = vec![1.0_f64; size];
-            p[0] = 1.0 / (size as f64);
-            hommel(p.iter_mut(), None).expect("valid p-values");
-            for &val in &p {
-                assert!((0.0..=1.0).contains(&val), "size={size} val={val:?}");
-            }
-        }
+    fn hommel_clamps_only_the_value_above_one_with_padding() {
+        // With two implicit ones, 4 * p[0] and 2 * p[1] straddle 1.0 by one ULP.
+        let below_one = 1.0 - f64::EPSILON / 2.0;
+        let above_one = 1.0 + f64::EPSILON;
+        let mut p = [below_one / 4.0, above_one / 2.0];
+        hommel(p.iter_mut(), Some(4)).expect("valid p-values");
+        assert_eq!(p.map(f64::to_bits), [below_one, 1.0].map(f64::to_bits));
     }
 
     #[test]
