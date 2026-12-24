@@ -8,15 +8,16 @@ Multiple-testing p-value adjustment in Rust.
 
 ## Methods
 
-| Variant                      | Aliases                     | R Name           | Controls | Complexity    |
-| ---------------------------- | --------------------------- | ---------------- | -------- | ------------- |
-| `Method::Bonferroni`         | —                           | `"bonferroni"`   | FWER     | $O(n)$        |
-| `Method::Holm`               | —                           | `"holm"`         | FWER     | $O(n \log n)$ |
-| `Method::Hochberg`           | —                           | `"hochberg"`     | FWER     | $O(n \log n)$ |
-| `Method::Hommel`             | —                           | `"hommel"`       | FWER     | $O(n \log n)$ |
-| `Method::BenjaminiHochberg`  | `Method::BH`, `Method::FDR` | `"BH"` (`"fdr"`) | FDR      | $O(n \log n)$ |
-| `Method::BenjaminiYekutieli` | `Method::BY`                | `"BY"`           | FDR      | $O(n \log n)$ |
-| `Method::None`               | —                           | `"none"`         | —        | $O(n)$        |
+| Variant                      | Aliases                     | Name             | Controls | Complexity    | Feature         |
+| ---------------------------- | --------------------------- | ---------------- | -------- | ------------- | --------------- |
+| `Method::Bonferroni`         | —                           | `"bonferroni"`   | FWER     | $O(n)$        | `no_std`        |
+| `Method::Sidak`              | —                           | `"sidak"`        | FWER     | $O(n)$        | `std` (default) |
+| `Method::Holm`               | —                           | `"holm"`         | FWER     | $O(n \log n)$ | `no_std`        |
+| `Method::Hochberg`           | —                           | `"hochberg"`     | FWER     | $O(n \log n)$ | `no_std`        |
+| `Method::Hommel`             | —                           | `"hommel"`       | FWER     | $O(n \log n)$ | `no_std`        |
+| `Method::BenjaminiHochberg`  | `Method::BH`, `Method::FDR` | `"BH"` (`"fdr"`) | FDR      | $O(n \log n)$ | `no_std`        |
+| `Method::BenjaminiYekutieli` | `Method::BY`                | `"BY"`           | FDR      | $O(n \log n)$ | `no_std`        |
+| `Method::None`               | —                           | `"none"`         | —        | $O(n)$        | `no_std`        |
 
 ## Usage
 
@@ -53,7 +54,7 @@ assert_eq!(method.to_string(), "BH");
 
 ## `no_std`
 
-`padjust` is `#![no_std]` (requires `alloc`, Rust 1.85+ / Edition 2024):
+`padjust` is `#![no_std]` (requires `alloc`, Rust 1.85+ / Edition 2024). Disable default features to omit `std` (`Method::Sidak` requires `std`):
 
 ```toml
 [dependencies]

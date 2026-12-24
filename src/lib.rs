@@ -24,6 +24,8 @@
 //!   Benjamini–Hochberg FDR correction
 //! - [`Method::BenjaminiYekutieli`] ([`Method::BY`]) — Benjamini–Yekutieli FDR
 //!   correction under arbitrary dependence
+//! - `Method::Sidak` *(requires `std`, enabled by default)* — Šidák FWER
+//!   correction
 //! - [`Method::None`] — pass-through (no adjustment)
 //!
 //! # Examples
@@ -57,7 +59,7 @@
 #![warn(missing_docs)]
 
 extern crate alloc;
-#[cfg(test)]
+#[cfg(any(feature = "std", test))]
 extern crate std;
 
 use alloc::borrow::ToOwned;
@@ -96,6 +98,12 @@ pub enum Method {
     /// Benjamini–Yekutieli step-up procedure (2001) controlling the FDR under
     /// arbitrary dependence. Also aliased as [`Method::BY`].
     BenjaminiYekutieli,
+    /// Šidák correction (`1 - (1 - p)^n`, Šidák, 1967) controlling the FWER
+    /// under independence or non-negative dependence.
+    ///
+    /// Requires the `std` feature (enabled by default).
+    #[cfg(feature = "std")]
+    Sidak,
     /// Pass-through; leaves the input p-values unchanged.
     None,
 }
@@ -118,6 +126,8 @@ impl Method {
         Self::Bonferroni,
         Self::BenjaminiHochberg,
         Self::BenjaminiYekutieli,
+        #[cfg(feature = "std")]
+        Self::Sidak,
         Self::None,
     ];
 
@@ -142,6 +152,8 @@ impl Method {
             Self::Bonferroni => "bonferroni",
             Self::BenjaminiHochberg => "BH",
             Self::BenjaminiYekutieli => "BY",
+            #[cfg(feature = "std")]
+            Self::Sidak => "sidak",
             Self::None => "none",
         }
     }
@@ -212,6 +224,8 @@ impl Method {
         match self {
             Self::None => Self::apply_none(p, explicit_n),
             Self::Bonferroni => Self::apply_bonferroni(p, explicit_n),
+            #[cfg(feature = "std")]
+            Self::Sidak => Self::apply_sidak(p, explicit_n),
             _ => self.apply_iter_by_sorting(p.iter_mut(), explicit_n),
         }
     }
@@ -229,6 +243,17 @@ impl Method {
             return Ok(());
         }
         algorithms::bonferroni(p, n, non_nan_len);
+        Ok(())
+    }
+
+    #[cfg(feature = "std")]
+    fn apply_sidak<T: Float>(p: &mut [T], explicit_n: Option<usize>) -> Result<(), Error> {
+        let non_nan_len = validate_slice(p)?;
+        let n = resolve_n(explicit_n, non_nan_len)?;
+        if n <= 1 || non_nan_len == 0 {
+            return Ok(());
+        }
+        algorithms::sidak(p, n, non_nan_len);
         Ok(())
     }
 
@@ -310,6 +335,8 @@ impl Method {
         match self {
             Self::None => Self::apply_iter_none(iter, explicit_n),
             Self::Bonferroni => Self::apply_iter_bonferroni(iter, explicit_n),
+            #[cfg(feature = "std")]
+            Self::Sidak => Self::apply_iter_sidak(iter, explicit_n),
             _ => self.apply_iter_by_sorting(iter, explicit_n),
         }
     }
@@ -336,6 +363,22 @@ impl Method {
             return Ok(());
         }
         algorithms::bonferroni_iter(&mut slots, n);
+        Ok(())
+    }
+
+    #[cfg(feature = "std")]
+    fn apply_iter_sidak<'a, T, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
+    where
+        T: Float + 'a,
+        I: Iterator<Item = &'a mut T>,
+    {
+        let mut slots = collect_iter(iter)?;
+        let non_nan_len = slots.len();
+        let n = resolve_n(explicit_n, non_nan_len)?;
+        if n <= 1 || non_nan_len == 0 {
+            return Ok(());
+        }
+        algorithms::sidak_iter(&mut slots, n);
         Ok(())
     }
 
@@ -383,15 +426,20 @@ impl FromStr for Method {
     /// Parses a method name case-insensitively.
     ///
     /// Accepts canonical names (`"holm"`, `"hochberg"`, `"hommel"`,
-    /// `"bonferroni"`, `"BH"`, `"BY"`, `"fdr"`, `"none"`) as well as full
-    /// hyphenated/underscored names (`"benjamini-hochberg"`,
-    /// `"benjamini_hochberg"`, `"benjamini-yekutieli"`,
-    /// `"benjamini_yekutieli"`).
+    /// `"bonferroni"`, `"BH"`, `"BY"`, `"fdr"`, `"none"`, and with the `std`
+    /// feature `"sidak"`) as well as full hyphenated/underscored names
+    /// (`"benjamini-hochberg"`, `"benjamini_hochberg"`,
+    /// `"benjamini-yekutieli"`, `"benjamini_yekutieli"`).
     ///
     /// # Errors
     ///
     /// Returns [`Error::ParseMethod`] if `s` does not match any supported name.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
+        #[cfg(feature = "std")]
+        if s.eq_ignore_ascii_case("sidak") {
+            return Ok(Self::Sidak);
+        }
+
         if s.eq_ignore_ascii_case("holm") {
             Ok(Self::Holm)
         } else if s.eq_ignore_ascii_case("hochberg") {
@@ -599,6 +647,9 @@ mod tests {
         assert_eq!(Method::FDR, Method::BenjaminiHochberg);
         assert_eq!(Method::BY, Method::BenjaminiYekutieli);
 
+        #[cfg(feature = "std")]
+        assert_eq!(Method::ALL.len(), 8);
+        #[cfg(not(feature = "std"))]
         assert_eq!(Method::ALL.len(), 7);
         for &method in Method::ALL {
             let s = method.to_string();
@@ -623,6 +674,10 @@ mod tests {
             ("by", Method::BenjaminiYekutieli),
             ("benjamini-yekutieli", Method::BenjaminiYekutieli),
             ("Benjamini_Yekutieli", Method::BenjaminiYekutieli),
+            #[cfg(feature = "std")]
+            ("sidak", Method::Sidak),
+            #[cfg(feature = "std")]
+            ("SIDAK", Method::Sidak),
             ("none", Method::None),
             ("NONE", Method::None),
         ];
@@ -631,7 +686,7 @@ mod tests {
             assert_eq!(input.parse::<Method>(), Ok(expected), "input {input:?}");
         }
 
-        for bad in ["", " ", " BH ", "sidak", "storey", "unknown"] {
+        for bad in ["", " ", " BH ", "storey", "unknown"] {
             let err: Error = bad.parse::<Method>().expect_err("should fail");
             assert_eq!(
                 err,
@@ -1100,6 +1155,8 @@ mod tests {
             let homm = adjusted_with_n(&p, Method::Hommel, n).expect("valid");
             let bh = adjusted_with_n(&p, Method::BH, n).expect("valid");
             let by = adjusted_with_n(&p, Method::BY, n).expect("valid");
+            #[cfg(feature = "std")]
+            let sidak = adjusted_with_n(&p, Method::Sidak, n).expect("valid");
 
             let eps = 1e-13;
             for i in 0..p.len() {
@@ -1108,6 +1165,8 @@ mod tests {
                 prop_assert!(hoch[i] + eps >= homm[i], "hochberg < hommel at {i}");
                 prop_assert!(homm[i] + eps >= bh[i], "hommel < bh at {i}");
                 prop_assert!(by[i] + eps >= bh[i], "by < bh at {i}");
+                #[cfg(feature = "std")]
+                prop_assert!(bonf[i] + eps >= sidak[i], "bonf < sidak at {i}");
             }
         }
 

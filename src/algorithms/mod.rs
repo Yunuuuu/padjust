@@ -4,6 +4,8 @@ mod bonferroni;
 mod hochberg;
 mod holm;
 mod hommel;
+#[cfg(feature = "std")]
+mod sidak;
 
 pub(crate) use benjamini_hochberg::benjamini_hochberg;
 pub(crate) use benjamini_yekutieli::benjamini_yekutieli;
@@ -11,6 +13,8 @@ pub(crate) use bonferroni::{bonferroni, bonferroni_iter};
 pub(crate) use hochberg::hochberg;
 pub(crate) use holm::holm;
 pub(crate) use hommel::hommel;
+#[cfg(feature = "std")]
+pub(crate) use sidak::{sidak, sidak_iter};
 
 use crate::Float;
 
@@ -28,4 +32,12 @@ fn min_non_nan<T: Float>(a: T, b: T) -> T {
 #[inline]
 fn max_non_nan<T: Float>(a: T, b: T) -> T {
     if a > b { a } else { b }
+}
+
+/// Evaluates `1 - (1 - p)^exp` via `-expm1(exp * ln1p(-p))` to avoid
+/// catastrophic cancellation for small `p` (`p` in `[0.0, 1.0]`, `exp >= 1.0`).
+#[cfg(feature = "std")]
+#[inline]
+fn sidak_scale<T: Float>(p: T, exp: T) -> T {
+    clamp_one(-((-p).ln_1p() * exp).exp_m1())
 }

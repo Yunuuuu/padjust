@@ -44,6 +44,8 @@ fn generate_pvalues(len: usize) -> Vec<f64> {
 fn bench_padjust(c: &mut Criterion) {
     let methods = [
         Method::Bonferroni,
+        #[cfg(feature = "std")]
+        Method::Sidak,
         Method::Holm,
         Method::Hochberg,
         Method::Hommel,

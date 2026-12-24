@@ -1,10 +1,11 @@
 pub(crate) mod private {
-    use core::ops::{Add, AddAssign, Div, Mul, Sub};
+    use core::ops::{Add, AddAssign, Div, Mul, Neg, Sub};
 
     pub trait Sealed:
         Copy
         + PartialOrd
         + Into<f64>
+        + Neg<Output = Self>
         + Add<Output = Self>
         + AddAssign
         + Sub<Output = Self>
@@ -20,6 +21,10 @@ pub(crate) mod private {
         fn is_nan(self) -> bool;
         fn abs(self) -> Self;
         fn to_bits(self) -> Self::Bits;
+        #[cfg(feature = "std")]
+        fn ln_1p(self) -> Self;
+        #[cfg(feature = "std")]
+        fn exp_m1(self) -> Self;
     }
 
     impl Sealed for f32 {
@@ -47,6 +52,18 @@ pub(crate) mod private {
         fn to_bits(self) -> u32 {
             self.to_bits()
         }
+
+        #[cfg(feature = "std")]
+        #[inline]
+        fn ln_1p(self) -> Self {
+            self.ln_1p()
+        }
+
+        #[cfg(feature = "std")]
+        #[inline]
+        fn exp_m1(self) -> Self {
+            self.exp_m1()
+        }
     }
 
     impl Sealed for f64 {
@@ -73,6 +90,18 @@ pub(crate) mod private {
         #[inline]
         fn to_bits(self) -> u64 {
             self.to_bits()
+        }
+
+        #[cfg(feature = "std")]
+        #[inline]
+        fn ln_1p(self) -> Self {
+            self.ln_1p()
+        }
+
+        #[cfg(feature = "std")]
+        #[inline]
+        fn exp_m1(self) -> Self {
+            self.exp_m1()
         }
     }
 }
