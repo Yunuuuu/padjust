@@ -28,12 +28,7 @@ fn benjamini_yekutieli_impl<T: Float>(slots: &mut [&mut T], n: usize) {
 
 /// Computes the harmonic number `H_n = sum_{k=1..=n} (1 / k)` in `f64`.
 fn harmonic_number(n: usize) -> f64 {
-    /// Use `Fast2Sum` up to `n = 64`, then switch to the O(1) Euler–Maclaurin
-    /// expansion. For `n >= 64`, the first omitted remainder `1 / (240 * n^8)`
-    /// is <= 1.5e-17 (far below half an `f64` ULP), keeping the error within
-    /// 1 ULP (unit in the last place: the gap between two adjacent representable
-    /// `f64` values, i.e. at most 1 least-significant significand bit, relative
-    /// error ~2.2e-16).
+    // The first omitted Euler–Maclaurin term is 1 / (240 * n^8).
     const DIRECT_SUM_LIMIT: usize = 64;
 
     if n <= DIRECT_SUM_LIMIT {
@@ -52,18 +47,13 @@ fn harmonic_number(n: usize) -> f64 {
     }
 }
 
-/// Euler–Maclaurin
-/// Evaluates `H_n` in O(1) time via Euler–Maclaurin with a Cody–Waite split
-/// `no_std` natural logarithm. Accurate to <= 1 ULP (at most one adjacent
-/// `f64` step / 1 LSB of the 53-bit significand) for all `n >= 64`.
+/// Evaluate `H_n` in constant time with Euler–Maclaurin and a range-reduced log.
 fn harmonic_asymptotic(n: usize) -> f64 {
-    // High/low split of ln(2) with 21 trailing zero bits in `LN2_HI` so
-    // `exp * LN2_HI` is exact for all finite `usize` exponents (|exp| <= 65).
+    // Truncate both high parts so exp * LN2_HI + GAMMA_HI is exact.
     const LN2_HI: f64 = f64::from_bits(core::f64::consts::LN_2.to_bits() & !0x001F_FFFF);
     const LN2_LO: f64 = 1.908_214_929_270_587_7e-10;
-    // High/low split of the Euler–Mascheroni constant gamma.
-    const GAMMA_HI: f64 = 0.577_215_664_901_532_9;
-    const GAMMA_LO: f64 = -4.942_915_152_430_645e-18;
+    const GAMMA_HI: f64 = 0.577_215_664_787_218;
+    const GAMMA_LO: f64 = 1.143_148_859_437_313_3e-10;
 
     let x = n as f64;
     let bits = x.to_bits();
@@ -82,16 +72,20 @@ fn harmonic_asymptotic(n: usize) -> f64 {
     for denom in [17.0, 15.0, 13.0, 11.0, 9.0, 7.0, 5.0, 3.0] {
         poly = 1.0 / denom + t2 * poly;
     }
-    let ln_m = 2.0 * t + (2.0 * t * t2) * poly;
+    let ln_tail = (2.0 * t * t2) * poly;
 
     let ef = f64::from(exp);
-    let hi = ef * LN2_HI;
-    let lo = ef * LN2_LO + ln_m;
+    let hi = ef * LN2_HI + GAMMA_HI;
+    let lo = ef * LN2_LO + GAMMA_LO;
 
     let inv = 1.0 / x;
     let inv2 = inv * inv;
     let tail = 0.5 * inv - inv2 * (1.0 / 12.0 - inv2 * (1.0 / 120.0 - inv2 / 252.0));
-    hi + (GAMMA_HI + (lo + GAMMA_LO + tail))
+
+    // Recover the rounding error of the leading sum before adding the smaller terms.
+    let sum = hi + 2.0 * t;
+    let residual = (hi - sum) + 2.0 * t;
+    sum + (ln_tail + (lo + tail + residual))
 }
 
 #[cfg(test)]
@@ -126,6 +120,35 @@ mod tests {
     }
 
     #[test]
+    fn harmonic_number_matches_high_precision_sums() {
+        // Sum the reciprocals at 80-digit precision, then round to f64.
+        for (n, expected) in [
+            (116, 5.335_110_007_857_328_f64),
+            (703, 7.133_283_625_645_956),
+            (1041, 7.525_632_964_014_845),
+            (1085, 7.567_011_689_581_245),
+            (1260, 7.716_479_437_753_754),
+            (15_024, 10.194_653_146_065_585),
+        ] {
+            assert_eq!(harmonic_number(n).to_bits(), expected.to_bits(), "n={n}");
+        }
+    }
+
+    #[test]
+    fn by_preserves_negative_zero() {
+        let mut values = [-0.0_f64];
+        benjamini_yekutieli(values.iter_mut(), Some(65)).expect("valid p-value");
+        assert!(values[0].is_sign_negative());
+    }
+
+    #[test]
+    fn by_scales_subnormal_values() {
+        let mut p = [f64::from_bits(3885); 2];
+        benjamini_yekutieli(p.iter_mut(), Some(66)).expect("valid p-values");
+        assert_eq!(p.map(f64::to_bits), [612_105; 2]);
+    }
+
+    #[test]
     fn harmonic_asymptotic_matches_fast2sum_within_one_ulp() {
         let mut sum = 1.0_f64;
         let mut comp = 0.0_f64;
@@ -135,12 +158,12 @@ mod tests {
             comp += (sum - next) + term;
             sum = next;
             if k >= 64 {
-                let exact = sum + comp;
+                let reference = sum + comp;
                 let approx = harmonic_asymptotic(k);
-                let ulps = exact.to_bits().abs_diff(approx.to_bits());
+                let ulps = reference.to_bits().abs_diff(approx.to_bits());
                 assert!(
                     ulps <= 1,
-                    "k={k}: exact={exact:.17e}, approx={approx:.17e}, ulps={ulps}"
+                    "k={k}: reference={reference:.17e}, approx={approx:.17e}, ulps={ulps}"
                 );
             }
         }
@@ -166,9 +189,10 @@ mod tests {
 
     #[test]
     fn by_handles_usize_max_in_constant_time() {
-        let mut extreme = [1e-22_f64, 1e-18];
+        let inv_n = 1.0 / (usize::MAX as f64);
+        let mut extreme = [0.01 * inv_n, inv_n];
         benjamini_yekutieli(extreme.iter_mut(), Some(usize::MAX)).expect("valid p-values");
-        assert!((0.0..=1.0).contains(&extreme[0]) && extreme[0] > 0.0);
+        assert!(0.0 < extreme[0] && extreme[0] < 1.0);
         assert_eq!(extreme[1].to_bits(), 1.0_f64.to_bits());
     }
 }

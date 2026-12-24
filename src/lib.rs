@@ -9,7 +9,7 @@
 //!
 //! # Methods
 //!
-//! Methods shared with R's `stats::p.adjust` match its results.
+//! Methods shared with R's `stats::p.adjust` agree up to floating-point rounding.
 //!
 //! - [`Method::Bonferroni`] — Bonferroni FWER correction
 //! - [`Method::Holm`] — Holm–Bonferroni step-down FWER correction

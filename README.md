@@ -51,7 +51,7 @@ assert_eq!(method.to_string(), "BH");
 
 ## R compatibility
 
-Methods shared with R's `stats::p.adjust` match its results.
+Methods shared with R's `stats::p.adjust` agree up to floating-point rounding.
 `NaN` values stay in place and do not count toward the default `n`.
 
 ## `no_std`
