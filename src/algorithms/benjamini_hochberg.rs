@@ -1,20 +1,13 @@
-use super::{collect_non_nan, sort_descending_stable};
+use super::min_non_nan;
 
-pub(crate) fn benjamini_hochberg(p: &mut [f64], n: usize, non_nan_len: usize) {
-    let mut entries = collect_non_nan(p, non_nan_len);
-    sort_descending_stable(&mut entries);
-
+pub(crate) fn benjamini_hochberg(slots: &mut [&mut f64], n: usize) {
+    let lp = slots.len();
     let nf = n as f64;
-    let mut running_min = f64::INFINITY;
-    for (step, entry) in entries.iter().enumerate() {
+    let mut running_min = 1.0_f64;
+    for (step, slot) in slots.iter_mut().rev().enumerate() {
         // R: i <- lp:1L; n / i * p[o]
-        let rank = (non_nan_len - step) as f64;
-        let scaled = (nf / rank) * entry.value;
-        running_min = if step == 0 {
-            scaled
-        } else {
-            running_min.min(scaled)
-        };
-        p[entry.index] = running_min.min(1.0);
+        let rank = (lp - step) as f64;
+        running_min = min_non_nan(running_min, (nf / rank) * **slot);
+        **slot = running_min;
     }
 }

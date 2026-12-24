@@ -17,16 +17,19 @@
 //!
 //! # Validation and R Parity
 //!
+//! - **Iterator input**: [`adjust`] and [`adjust_with_n`] accept any
+//!   `IntoIterator<Item = &mut f64>`, including `&mut [f64]`, `&mut Vec<f64>`,
+//!   `&mut [f64; N]`, and mapped struct fields such as
+//!   `rows.iter_mut().map(|r| &mut r.p)`.
 //! - **Domain validation**: Every non-`NaN` p-value must lie in `[0.0, 1.0]`
 //!   (rejecting `< 0.0`, `> 1.0`, and `±inf` with [`Error::InvalidPValue`]
-//!   before mutating the slice).
-//! - **`NaN` handling**: `NaN` values are preserved in their original positions
-//!   and excluded from adjustment. When `n` is omitted, it defaults to the
-//!   number of **non-`NaN`** values in the input (matching R's lazy
-//!   `n = length(p)` after filtering `!is.na(p)`).
+//!   before mutating any element).
+//! - **`NaN` handling**: `NaN` values are left untouched and excluded from
+//!   adjustment. When `n` is omitted, it defaults to the number of **non-`NaN`**
+//!   values (matching R's lazy `n = length(p)` after filtering `!is.na(p)`).
 //! - **Comparison count `n`**: Explicit `n` must satisfy `n >= non_nan_len`,
-//!   otherwise [`Error::InvalidCount`] is returned and the input slice is left
-//!   unmodified.
+//!   otherwise [`Error::InvalidCount`] is returned without mutating any
+//!   element.
 //!
 //! # Examples
 //!
@@ -41,10 +44,17 @@
 //! assert!((p[2] - 0.053_333_333_333_333_34).abs() < 1e-12);
 //! assert!((p[3] - 0.200).abs() < 1e-12);
 //!
-//! // Explicit comparison count larger than the observed slice:
+//! // Explicit comparison count larger than the observed subset:
 //! let mut subset = [0.01, 0.05];
 //! adjust_with_n(&mut subset, Method::Bonferroni, 10)?;
 //! assert_eq!(subset, [0.1, 0.5]);
+//!
+//! // Adjust struct fields in place:
+//! struct TestResult { p: f64 }
+//! let mut rows = [TestResult { p: 0.01 }, TestResult { p: 0.04 }];
+//! adjust(rows.iter_mut().map(|r| &mut r.p), Method::BH)?;
+//! assert!((rows[0].p - 0.02).abs() < 1e-12);
+//! assert!((rows[1].p - 0.04).abs() < 1e-12);
 //! # Ok(())
 //! # }
 //! ```
@@ -61,17 +71,17 @@ mod method;
 pub use crate::error::Error;
 pub use crate::method::Method;
 
-/// Adjusts a slice of p-values in place for multiple comparisons using `method`.
+/// Adjusts p-values in place for multiple comparisons using `method`.
 ///
-/// Equivalent to [`method.adjust(p)`](Method::adjust). The number of
-/// comparisons `n` defaults to the count of non-`NaN` values in `p`, and `NaN`
-/// entries are preserved in their original positions.
+/// Equivalent to [`method.adjust(p)`](Method::adjust). Accepts any iterator
+/// yielding `&mut f64` (`&mut [f64]`, `&mut Vec<f64>`, `&mut [f64; N]`, mapped
+/// fields, etc.). The number of comparisons `n` defaults to the count of
+/// non-`NaN` values, and `NaN` entries are left untouched.
 ///
 /// # Errors
 ///
 /// Returns [`Error::InvalidPValue`] if any non-`NaN` entry is outside
-/// `[0.0, 1.0]` (including `±inf`). On error, `p` is guaranteed to remain
-/// unmodified.
+/// `[0.0, 1.0]` (including `±inf`). On error, no elements are modified.
 ///
 /// # Examples
 ///
@@ -87,23 +97,26 @@ pub use crate::method::Method;
 /// # Ok(())
 /// # }
 /// ```
-pub fn adjust(p: &mut [f64], method: Method) -> Result<(), Error> {
+pub fn adjust<'a, I>(p: I, method: Method) -> Result<(), Error>
+where
+    I: IntoIterator<Item = &'a mut f64>,
+{
     method.adjust(p)
 }
 
-/// Adjusts a slice of p-values in place for multiple comparisons using `method`
-/// and an explicit total number of comparisons `n`.
+/// Adjusts p-values in place for multiple comparisons using `method` and an
+/// explicit total number of comparisons `n`.
 ///
 /// Equivalent to [`method.adjust_with_n(p, n)`](Method::adjust_with_n). `n`
-/// may be greater than the number of non-`NaN` values in `p`, and `NaN`
-/// entries are preserved in their original positions.
+/// may be greater than the number of non-`NaN` values yielded by `p`, and
+/// `NaN` entries are left untouched.
 ///
 /// # Errors
 ///
 /// Returns [`Error::InvalidPValue`] if any non-`NaN` entry is outside
 /// `[0.0, 1.0]` (including `±inf`), or [`Error::InvalidCount`] if `n` is
-/// smaller than the number of non-`NaN` values in `p`. On error, `p` is
-/// guaranteed to remain unmodified.
+/// smaller than the number of non-`NaN` values in `p`. On error, no elements
+/// are modified.
 ///
 /// # Examples
 ///
@@ -118,7 +131,10 @@ pub fn adjust(p: &mut [f64], method: Method) -> Result<(), Error> {
 /// # Ok(())
 /// # }
 /// ```
-pub fn adjust_with_n(p: &mut [f64], method: Method, n: usize) -> Result<(), Error> {
+pub fn adjust_with_n<'a, I>(p: I, method: Method, n: usize) -> Result<(), Error>
+where
+    I: IntoIterator<Item = &'a mut f64>,
+{
     method.adjust_with_n(p, n)
 }
 
@@ -128,9 +144,7 @@ mod tests {
 
     #[test]
     fn public_types_are_send_sync_static() {
-        // Compile-time guard ensuring all public types remain `Send + Sync + 'static`,
-        // preventing accidental semver regressions (e.g., adding non-thread-safe or
-        // borrowed fields to error types).
+        // Guard public types against accidental `Send`/`Sync`/`'static` regressions.
         const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
 
         assert_send_sync_static::<Method>();

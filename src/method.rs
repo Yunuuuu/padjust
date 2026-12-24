@@ -1,4 +1,5 @@
 use alloc::borrow::ToOwned;
+use alloc::vec::Vec;
 use core::fmt;
 use core::str::FromStr;
 
@@ -80,16 +81,16 @@ impl Method {
         }
     }
 
-    /// Adjusts `p` in place using this method, with `n` defaulting to the
-    /// number of non-`NaN` values in `p`.
+    /// Adjusts p-values in place with `n` defaulting to the non-`NaN` count.
     ///
-    /// `NaN` entries are preserved in their original positions.
+    /// Accepts any iterator yielding `&mut f64` (`&mut [f64]`, `&mut Vec<f64>`,
+    /// `&mut [f64; N]`, or mapped fields like `rows.iter_mut().map(|r| &mut r.p)`).
+    /// `NaN` entries are left untouched.
     ///
     /// # Errors
     ///
     /// Returns [`Error::InvalidPValue`] if any non-`NaN` entry is outside
-    /// `[0.0, 1.0]` (including `±inf`). On error, `p` is guaranteed to remain
-    /// unmodified.
+    /// `[0.0, 1.0]` (including `±inf`). On error, no elements are modified.
     ///
     /// # Examples
     ///
@@ -106,24 +107,24 @@ impl Method {
     /// # }
     /// ```
     #[inline]
-    pub fn adjust(self, p: &mut [f64]) -> Result<(), Error> {
-        let non_nan_len = validate_and_count(p)?;
-        self.dispatch(p, non_nan_len, non_nan_len);
-        Ok(())
+    pub fn adjust<'a, I>(self, p: I) -> Result<(), Error>
+    where
+        I: IntoIterator<Item = &'a mut f64>,
+    {
+        self.dispatch(p.into_iter(), None)
     }
 
-    /// Adjusts `p` in place using this method and an explicit total number of
-    /// comparisons `n`.
+    /// Adjusts p-values in place with an explicit comparison count `n`.
     ///
-    /// `n` may be greater than the number of non-`NaN` values in `p`. `NaN`
-    /// entries are preserved in their original positions.
+    /// `n` may exceed the number of non-`NaN` values yielded by `p`. `NaN`
+    /// entries are left untouched.
     ///
     /// # Errors
     ///
     /// Returns [`Error::InvalidPValue`] if any non-`NaN` entry is outside
     /// `[0.0, 1.0]` (including `±inf`), or [`Error::InvalidCount`] if `n` is
-    /// smaller than the number of non-`NaN` values in `p`. On error, `p` is
-    /// guaranteed to remain unmodified.
+    /// smaller than the number of non-`NaN` values in `p`. On error, no
+    /// elements are modified.
     ///
     /// # Examples
     ///
@@ -139,41 +140,92 @@ impl Method {
     /// # }
     /// ```
     #[inline]
-    pub fn adjust_with_n(self, p: &mut [f64], n: usize) -> Result<(), Error> {
-        let non_nan_len = validate_and_count(p)?;
-        if n < non_nan_len {
-            return Err(Error::InvalidCount {
-                n,
-                min_n: non_nan_len,
-            });
-        }
+    pub fn adjust_with_n<'a, I>(self, p: I, n: usize) -> Result<(), Error>
+    where
+        I: IntoIterator<Item = &'a mut f64>,
+    {
+        self.dispatch(p.into_iter(), Some(n))
+    }
 
-        self.dispatch(p, n, non_nan_len);
+    fn dispatch<'a, I>(self, iter: I, explicit_n: Option<usize>) -> Result<(), Error>
+    where
+        I: Iterator<Item = &'a mut f64>,
+    {
+        match self {
+            Self::None => Self::dispatch_none(iter, explicit_n),
+            Self::Bonferroni => Self::dispatch_bonferroni(iter, explicit_n),
+            _ => self.dispatch_rank_based(iter, explicit_n),
+        }
+    }
+
+    fn dispatch_none<'a, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
+    where
+        I: Iterator<Item = &'a mut f64>,
+    {
+        let non_nan_len = validate_only(iter)?;
+        resolve_n(explicit_n, non_nan_len)?;
         Ok(())
     }
 
-    #[inline(always)]
-    fn dispatch(self, p: &mut [f64], n: usize, non_nan_len: usize) {
+    fn dispatch_bonferroni<'a, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
+    where
+        I: Iterator<Item = &'a mut f64>,
+    {
+        let mut slots = collect_validated_slots(iter)?;
+        let non_nan_len = slots.len();
+        let n = resolve_n(explicit_n, non_nan_len)?;
         if n <= 1 || non_nan_len == 0 {
-            return;
+            return Ok(());
         }
+        algorithms::bonferroni(&mut slots, n);
+        Ok(())
+    }
 
-        match self {
-            Self::Bonferroni => algorithms::bonferroni(p, n),
-            Self::Holm => algorithms::holm(p, n, non_nan_len),
-            Self::Hochberg => algorithms::hochberg(p, n, non_nan_len),
-            Self::Hommel => algorithms::hommel(p, n, non_nan_len),
-            Self::BenjaminiHochberg => algorithms::benjamini_hochberg(p, n, non_nan_len),
-            Self::BenjaminiYekutieli => algorithms::benjamini_yekutieli(p, n, non_nan_len),
-            Self::None => {}
+    fn dispatch_rank_based<'a, I>(self, iter: I, explicit_n: Option<usize>) -> Result<(), Error>
+    where
+        I: Iterator<Item = &'a mut f64>,
+    {
+        let mut slots = collect_validated_slots(iter)?;
+        let non_nan_len = slots.len();
+        let n = resolve_n(explicit_n, non_nan_len)?;
+        if n <= 1 || non_nan_len == 0 {
+            return Ok(());
         }
+        // Validated inputs lie in [0.0, 1.0], so `abs().to_bits()` preserves
+        // numeric order (normalizing -0.0 to +0.0); ties always produce
+        // identical adjusted p-values, making unstable sort exact.
+        slots.sort_unstable_by_key(|s| (**s).abs().to_bits());
+        match self {
+            Self::Holm => algorithms::holm(&mut slots, n),
+            Self::Hochberg => algorithms::hochberg(&mut slots, n),
+            Self::Hommel => algorithms::hommel(&mut slots, n),
+            Self::BenjaminiHochberg => algorithms::benjamini_hochberg(&mut slots, n),
+            Self::BenjaminiYekutieli => algorithms::benjamini_yekutieli(&mut slots, n),
+            _ => unreachable!(),
+        }
+        Ok(())
     }
 }
 
 #[inline]
-fn validate_and_count(p: &[f64]) -> Result<usize, Error> {
+fn resolve_n(explicit_n: Option<usize>, non_nan_len: usize) -> Result<usize, Error> {
+    match explicit_n {
+        Some(n) if n < non_nan_len => Err(Error::InvalidCount {
+            n,
+            min_n: non_nan_len,
+        }),
+        Some(n) => Ok(n),
+        None => Ok(non_nan_len),
+    }
+}
+
+fn validate_only<'a, I>(iter: I) -> Result<usize, Error>
+where
+    I: Iterator<Item = &'a mut f64>,
+{
     let mut non_nan_len = 0_usize;
-    for (index, &value) in p.iter().enumerate() {
+    for (index, slot) in iter.enumerate() {
+        let value = *slot;
         if !value.is_nan() {
             if !(0.0..=1.0).contains(&value) {
                 return Err(Error::InvalidPValue { index, value });
@@ -182,6 +234,23 @@ fn validate_and_count(p: &[f64]) -> Result<usize, Error> {
         }
     }
     Ok(non_nan_len)
+}
+
+fn collect_validated_slots<'a, I>(iter: I) -> Result<Vec<&'a mut f64>, Error>
+where
+    I: Iterator<Item = &'a mut f64>,
+{
+    let mut slots = Vec::with_capacity(iter.size_hint().0);
+    for (index, slot) in iter.enumerate() {
+        let value = *slot;
+        if !value.is_nan() {
+            if !(0.0..=1.0).contains(&value) {
+                return Err(Error::InvalidPValue { index, value });
+            }
+            slots.push(slot);
+        }
+    }
+    Ok(slots)
 }
 
 impl fmt::Display for Method {

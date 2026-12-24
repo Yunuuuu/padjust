@@ -358,6 +358,44 @@ fn invalid_count_error_leaves_slice_unmodified() {
 }
 
 #[test]
+fn iterator_over_struct_fields_adjusts_in_place() {
+    struct Gene {
+        p: f64,
+    }
+
+    let mut genes = [
+        Gene { p: 0.04 },
+        Gene { p: f64::NAN },
+        Gene { p: 0.001 },
+        Gene { p: 0.2 },
+        Gene { p: 0.01 },
+    ];
+    adjust(genes.iter_mut().map(|g| &mut g.p), Method::BH).expect("valid");
+    let got: Vec<f64> = genes.iter().map(|g| g.p).collect();
+    assert_approx_eq(
+        &got,
+        &[0.053_333_333_333_333_33, f64::NAN, 0.004, 0.2, 0.02],
+        1e-15,
+        "struct field iterator",
+    );
+
+    // Invalid value mid-iterator leaves earlier fields untouched.
+    let mut bad_genes = [Gene { p: 0.01 }, Gene { p: 1.5 }, Gene { p: 0.04 }];
+    let err = adjust(bad_genes.iter_mut().map(|g| &mut g.p), Method::Bonferroni)
+        .expect_err("invalid p-value");
+    assert_eq!(
+        err,
+        Error::InvalidPValue {
+            index: 1,
+            value: 1.5
+        }
+    );
+    assert_eq!(bad_genes[0].p.to_bits(), 0.01_f64.to_bits());
+    assert_eq!(bad_genes[1].p.to_bits(), 1.5_f64.to_bits());
+    assert_eq!(bad_genes[2].p.to_bits(), 0.04_f64.to_bits());
+}
+
+#[test]
 fn method_display_from_str_aliases_and_all() {
     assert_eq!(Method::BH, Method::BenjaminiHochberg);
     assert_eq!(Method::FDR, Method::BenjaminiHochberg);

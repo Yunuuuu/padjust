@@ -3,7 +3,7 @@
 Multiple-testing p-value adjustment in Rust with exact parity to R's `stats::p.adjust`.
 
 - **`#![no_std]` + `alloc` compatible** (minimal dependency: `thiserror` with `default-features = false`).
-- **Minimal in-place API**: just `adjust` and `adjust_with_n`, both operating on `&mut [f64]`.
+- **Minimal in-place iterator API**: just `adjust` and `adjust_with_n`, accepting any `IntoIterator<Item = &mut f64>` (`&mut [f64]`, `&mut Vec<f64>`, mapped struct fields, etc.).
 - **Forbids `unsafe`** (`unsafe_code = "forbid"`).
 - **Domain validation**: rejects out-of-range non-`NaN` p-values (`< 0.0`, `> 1.0`, `±inf`) and invalid `n < non_nan_len` with `Error` without modifying the input slice.
 - **R parity**: matches R's `stats::p.adjust` across all seven canonical methods, `NaN` preservation, explicit `n >= non_nan_len`, and subnormals.
@@ -29,6 +29,11 @@ use padjust::{Method, adjust, adjust_with_n};
 // Adjust in place with `n` defaulting to the number of non-NaN values
 let mut p = [0.001, 0.01, 0.04, 0.2];
 adjust(&mut p, Method::BH).unwrap(); // or: Method::BH.adjust(&mut p)
+
+// Adjust struct fields directly in place via an iterator
+struct Row { p: f64 }
+let mut rows = [Row { p: 0.01 }, Row { p: 0.04 }];
+adjust(rows.iter_mut().map(|r| &mut r.p), Method::BH).unwrap();
 
 // Explicit total number of comparisons `n` (>= count of non-NaN values)
 let mut subset = [0.01, 0.05];
