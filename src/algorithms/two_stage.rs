@@ -13,15 +13,39 @@ where
     apply_sorted_iter(iter, explicit_n, two_stage_impl::<T, BKY>)
 }
 
+#[inline]
+fn product_with_error(x: f64, y: f64) -> (f64, f64) {
+    const MASK: u64 = u64::MAX << f64::MANTISSA_DIGITS.div_ceil(2);
+    let x_hi = f64::from_bits(x.to_bits() & MASK);
+    let y_hi = f64::from_bits(y.to_bits() & MASK);
+    let x_lo = x - x_hi;
+    let y_lo = y - y_hi;
+    let product = x * y;
+    let error = ((x_hi * y_hi - product) + x_lo * y_hi + x_hi * y_lo) + x_lo * y_lo;
+    (product, error)
+}
+
 fn two_stage_impl<T: Float, const BKY: bool>(slots: &mut [&mut T], n: usize) {
     let nf = n as f64;
-    let rejection_level = |weighted_p: f64, rank: f64| {
-        let denominator = if BKY { rank - weighted_p } else { rank };
-        if weighted_p >= denominator {
-            1.0
-        } else {
-            weighted_p / denominator
+    let rejection_level = |p: f64, count: f64, rank: f64| {
+        let (weighted, weighted_error) = product_with_error(p, count);
+        let denominator = if BKY { rank - weighted } else { rank };
+        if weighted > denominator {
+            return 1.0;
         }
+        let q = weighted / denominator;
+        if q < f64::MIN_POSITIVE {
+            return q;
+        }
+
+        let denominator_error = if BKY {
+            (rank - denominator) - weighted - weighted_error
+        } else {
+            0.0
+        };
+        let (product, product_error) = product_with_error(q, denominator);
+        let remainder = (weighted - product) - product_error;
+        q + (remainder + weighted_error - q * denominator_error) / denominator
     };
 
     let mut min_level = 1.0;
@@ -34,13 +58,13 @@ fn two_stage_impl<T: Float, const BKY: bool>(slots: &mut [&mut T], n: usize) {
         } else {
             (p, rank)
         };
-        let second_stage = |rejected: usize| rejection_level(p * (n - rejected) as f64, rank);
+        let second_stage = |rejected: usize| rejection_level(p, (n - rejected) as f64, rank);
 
         first_rank = first_rank.min(i);
         let mut second = second_stage(first_rank);
         while first_rank > 0 && second < min_level {
             let first_p: f64 = (*slots[first_rank - 1]).into();
-            let first = rejection_level(first_p * nf, first_rank as f64);
+            let first = rejection_level(first_p, nf, first_rank as f64);
             if first <= second {
                 break;
             }
@@ -107,6 +131,20 @@ mod tests {
         two_stage::<_, _, true>(p.iter_mut(), None).expect("valid");
         let expected = [0.0, 1.0 / 3.0, 1.0, 1.0, 1.0];
         assert_eq!(p.map(f64::to_bits), expected.map(f64::to_bits));
+    }
+
+    #[test]
+    fn two_stage_preserves_f64_precision_for_tied_values() {
+        let mut bh = [0.003_f64; 3];
+        let mut bky = [0.04_f64; 3];
+        two_stage::<_, _, false>(bh.iter_mut(), Some(6)).expect("valid");
+        two_stage::<_, _, true>(bky.iter_mut(), Some(7)).expect("valid");
+
+        assert_eq!(bh.map(f64::to_bits), [0.006_f64.to_bits(); 3]);
+        assert_eq!(
+            bky.map(f64::to_bits),
+            [0.102_941_176_470_588_24_f64.to_bits(); 3]
+        );
     }
 
     #[test]
