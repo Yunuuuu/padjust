@@ -608,13 +608,14 @@ mod tests {
             method.adjust_iter(&mut via_iter).expect("valid p-values");
             assert_approx_eq(&via_iter, &expected, 1e-15, method.as_str());
         }
-        // Explicit n == non_nan_len (< slice len) must succeed.
-        let mut with_nans = [0.04, f64::NAN, 0.001, 0.2, f64::NAN, 0.01];
-        Method::BH
-            .adjust_with_n(&mut with_nans, 4)
-            .expect("n == non_nan_len");
+    }
+
+    #[test]
+    fn adjust_with_n_accepts_non_nan_count_smaller_than_slice_len() {
+        let mut p = [0.04, f64::NAN, 0.001, 0.2, f64::NAN, 0.01];
+        Method::BH.adjust_with_n(&mut p, 4).expect("n == 4 non-NaN");
         assert_approx_eq(
-            &with_nans,
+            &p,
             &[
                 0.053_333_333_333_333_33,
                 f64::NAN,
@@ -631,54 +632,61 @@ mod tests {
     #[test]
     fn adjust_handles_empty_and_all_nan_inputs() {
         for &method in Method::ALL {
-            assert_eq!(adjusted(&[], method).expect("empty"), Vec::<f64>::new());
-            assert_eq!(
-                adjusted_with_n(&[], method, 0).expect("n=0"),
-                Vec::<f64>::new()
-            );
-            assert_eq!(
-                adjusted_with_n(&[], method, 5).expect("n=5"),
-                Vec::<f64>::new()
-            );
+            let mut empty: [f64; 0] = [];
+            method.adjust(&mut empty).expect("empty");
+            method.adjust_with_n(&mut empty, 0).expect("empty n=0");
+            method.adjust_with_n(&mut empty, 5).expect("empty n=5");
 
-            let all_nan = [f64::NAN, f64::NAN];
-            let got = adjusted(&all_nan, method).expect("all nan");
-            assert_eq!(got.len(), 2);
-            assert!(got.iter().all(|x| x.is_nan()));
-            let got_n = adjusted_with_n(&all_nan, method, 5).expect("n=5 >= 0");
-            assert!(got_n.iter().all(|x| x.is_nan()));
+            let mut all_nan = [f64::NAN, f64::NAN];
+            method.adjust(&mut all_nan).expect("all nan");
+            assert!(all_nan.iter().all(|x| x.is_nan()));
+            method.adjust_with_n(&mut all_nan, 5).expect("all nan n=5");
+            assert!(all_nan.iter().all(|x| x.is_nan()));
         }
     }
 
     #[test]
-    fn adjust_handles_single_and_boundary_values() {
+    fn adjust_handles_single_non_nan_element() {
         for &method in Method::ALL {
-            let expected_single = match method {
-                Method::TwoStageBKY(a) => (1.0 + a.get()) * 0.05,
-                _ => 0.05,
-            };
-            assert_approx_eq(
-                &adjusted(&[0.05], method).expect("single"),
-                &[expected_single],
-                1e-15,
-                method.as_str(),
-            );
-            assert_eq!(adjusted(&[0.0], method).expect("zero"), vec![0.0]);
-            assert_eq!(adjusted(&[-0.0], method).expect("neg zero"), vec![-0.0]);
-            assert_eq!(adjusted(&[1.0], method).expect("one"), vec![1.0]);
+            let mut single = [0.05_f64];
+            method.adjust(&mut single).expect("single");
 
-            let got_one = adjusted(&[f64::NAN, 0.25, f64::NAN], method).expect("one valid");
-            assert!(got_one[0].is_nan());
-            let expected_one = match method {
-                Method::TwoStageBKY(a) => (1.0 + a.get()) * 0.25,
-                _ => 0.25,
-            };
-            assert!(
-                (got_one[1] - expected_one).abs() <= 1e-15,
-                "method={method} got {}",
-                got_one[1]
-            );
-            assert!(got_one[2].is_nan());
+            let mut surrounded_by_nan = [f64::NAN, 0.25, f64::NAN];
+            method
+                .adjust(&mut surrounded_by_nan)
+                .expect("single valid with NaNs");
+            assert!(surrounded_by_nan[0].is_nan());
+            assert!(surrounded_by_nan[2].is_nan());
+
+            if matches!(method, Method::TwoStageBKY(_)) {
+                // Default alpha = 0.05 scales by 1 + alpha = 1.05 even when n = 1.
+                assert!((single[0] - 0.0525).abs() <= 1e-15, "{method}");
+                assert!((surrounded_by_nan[1] - 0.2625).abs() <= 1e-15, "{method}");
+            } else {
+                assert_eq!(single[0].to_bits(), 0.05_f64.to_bits(), "{method}");
+                assert_eq!(
+                    surrounded_by_nan[1].to_bits(),
+                    0.25_f64.to_bits(),
+                    "{method}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn adjust_preserves_endpoint_scalars() {
+        for &method in Method::ALL {
+            let mut zero = [0.0_f64];
+            method.adjust(&mut zero).expect("zero");
+            assert_eq!(zero[0].to_bits(), 0.0_f64.to_bits(), "{method}");
+
+            let mut neg_zero = [-0.0_f64];
+            method.adjust(&mut neg_zero).expect("neg zero");
+            assert_eq!(neg_zero[0].to_bits(), (-0.0_f64).to_bits(), "{method}");
+
+            let mut one = [1.0_f64];
+            method.adjust(&mut one).expect("one");
+            assert_eq!(one[0].to_bits(), 1.0_f64.to_bits(), "{method}");
         }
     }
 
@@ -696,7 +704,8 @@ mod tests {
         ];
 
         for &method in Method::ALL {
-            let got = adjusted(&boundary, method).expect("all boundary values valid");
+            let mut got = boundary;
+            method.adjust(&mut got).expect("all boundary values valid");
             assert!(got[0].is_nan());
             assert!(got[7].is_nan());
             for (idx, (&raw, &adj)) in boundary[1..7].iter().zip(&got[1..7]).enumerate() {
@@ -744,20 +753,22 @@ mod tests {
                 assert_eq!(buf[3].to_bits(), 0.2_f64.to_bits());
             }
         }
+    }
 
-        // Late failure leaves preceding 499 elements unmodified.
-        let mut late_bad = vec![0.01_f64; 500];
-        late_bad[499] = 1.0 + f64::EPSILON;
-        let snapshot = late_bad.clone();
+    #[test]
+    fn adjust_rejects_late_invalid_p_value_atomically() {
+        let mut p = vec![0.01_f64; 500];
+        p[499] = 1.0 + f64::EPSILON;
+        let snapshot = p.clone();
         for &method in Method::ALL {
             assert_eq!(
-                method.adjust(&mut late_bad),
+                method.adjust(&mut p),
                 Err(Error::InvalidPValue {
                     index: 499,
                     value: 1.0 + f64::EPSILON,
                 })
             );
-            assert_eq!(late_bad, snapshot);
+            assert_eq!(p, snapshot);
         }
     }
 
@@ -802,7 +813,7 @@ mod tests {
     }
 
     #[test]
-    fn adjust_iter_supports_diverse_iterator_adapters_in_place() {
+    fn adjust_iter_updates_struct_fields_via_map() {
         struct PValue {
             p: f64,
         }
@@ -824,7 +835,10 @@ mod tests {
             1e-15,
             "struct field iterator",
         );
+    }
 
+    #[test]
+    fn adjust_iter_updates_strided_elements_without_touching_others() {
         let mut strided = [0.01, 0.77, 0.04, 0.88, 0.2, 0.99];
         Method::Holm
             .adjust_iter(strided.iter_mut().step_by(2))
@@ -838,7 +852,10 @@ mod tests {
         assert_eq!(strided[1].to_bits(), 0.77_f64.to_bits());
         assert_eq!(strided[3].to_bits(), 0.88_f64.to_bits());
         assert_eq!(strided[5].to_bits(), 0.99_f64.to_bits());
+    }
 
+    #[test]
+    fn adjust_iter_updates_nested_rows_via_flatten() {
         let mut matrix = [vec![0.04, 0.001], vec![0.2, 0.01, 0.05]];
         Method::BH
             .adjust_iter(matrix.iter_mut().flatten())

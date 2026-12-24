@@ -278,12 +278,23 @@ mod tests {
     }
 
     #[test]
-    fn hommel_matches_definition_on_standard_and_padded_inputs() {
-        assert_fast_matches_definition(&[0.04, 0.001, 0.2, 0.01, 0.05], 5);
-        assert_fast_matches_definition(&[0.04, 0.001, 0.2, 0.01, 0.05], 12);
-        assert_fast_matches_definition(&[0.2], 5);
-        assert_fast_matches_definition(&[0.0, 0.0, 0.5, 1.0], 4);
-        assert_fast_matches_definition(&[0.03, 0.03, 0.03, 0.03], 6);
+    fn hommel_matches_expected_values_on_unsorted_and_padded_inputs() {
+        let mut unsorted = [0.04_f64, 0.001, 0.2, 0.01, 0.05];
+        hommel(unsorted.iter_mut(), None).expect("valid p-values");
+        for (g, w) in unsorted.iter().zip([0.08, 0.005, 0.2, 0.04, 0.1]) {
+            assert!((g - w).abs() <= 1e-15, "got {g}, want {w}");
+        }
+
+        let mut padded = [0.04_f64, 0.001, 0.2, 0.01, 0.05];
+        hommel(padded.iter_mut(), Some(8)).expect("valid p-values");
+        for (g, w) in padded.iter().zip([0.2, 0.008, 0.8, 0.07, 0.25]) {
+            assert!((g - w).abs() <= 1e-15, "got {g}, want {w}");
+        }
+
+        // n = 6, 4 ties at 0.03: cap_3 = 3 * 0.03 / 1 = 0.09 dominates cap_4..6 (0.06, 0.05, 0.045).
+        let mut ties = [0.03_f64; 4];
+        hommel(ties.iter_mut(), Some(6)).expect("valid p-values");
+        assert_eq!(ties.map(f64::to_bits), [0.09_f64.to_bits(); 4]);
     }
 
     #[test]
@@ -311,50 +322,60 @@ mod tests {
 
     #[test]
     fn hommel_n_equals_two_delegates_to_hochberg() {
-        assert_fast_matches_definition(&[0.02, 0.04], 2);
-        assert_fast_matches_definition(&[0.02], 2);
+        let mut pair = [0.02_f64, 0.04];
+        hommel(pair.iter_mut(), None).expect("valid p-values");
+        assert!((pair[0] - 0.04).abs() <= 1e-15);
+        assert!((pair[1] - 0.04).abs() <= 1e-15);
+
+        let mut single_padded = [0.02_f64];
+        hommel(single_padded.iter_mut(), Some(2)).expect("valid p-values");
+        assert!((single_padded[0] - 0.04).abs() <= 1e-15);
     }
 
     #[test]
     fn hommel_handles_padded_inputs_past_hull() {
-        assert_fast_matches_definition(&[0.6, 0.9], 5);
-        assert_fast_matches_definition(&[0.2, 0.8], 4);
+        // With n = 5, every p_i scales past 1.0; with n = 4, 0.2 * 4 = 0.8 and 0.8 * 3 -> 1.0.
+        let mut saturated = [0.6_f64, 0.9];
+        hommel(saturated.iter_mut(), Some(5)).expect("valid p-values");
+        assert_eq!(saturated.map(f64::to_bits), [1.0_f64.to_bits(); 2]);
+
+        let mut mixed = [0.2_f64, 0.8];
+        hommel(mixed.iter_mut(), Some(4)).expect("valid p-values");
+        assert!((mixed[0] - 0.8).abs() <= 1e-15);
+        assert_eq!(mixed[1].to_bits(), 1.0_f64.to_bits());
     }
 
     #[test]
     fn hommel_handles_huge_n_in_linear_space() {
-        let got = run_hommel(&[1e-12, 1e-10], 1_000_000_000);
-        assert!((got[0] - 1e-3).abs() <= 1e-12);
-        assert!((got[1] - 0.099_999_999_9).abs() <= 1e-12);
+        let mut p = [1e-12_f64, 1e-10];
+        hommel(p.iter_mut(), Some(1_000_000_000)).expect("valid p-values");
+        assert!((p[0] - 1e-3).abs() <= 1e-12);
+        assert!((p[1] - 0.099_999_999_9).abs() <= 1e-12);
     }
 
     #[test]
     fn hommel_clamps_rounding_overshoot_to_one() {
+        // `(size as f64) * (1.0 / size as f64)` can round to 1.0 + 1 ULP; clamp keeps all values in [0, 1].
         for size in [7_usize, 29, 41, 49, 55] {
-            let mut ones = vec![1.0_f64; size];
-            ones[0] = 1.0 / (size as f64);
-            for val in run_hommel(&ones, size) {
+            let mut p = vec![1.0_f64; size];
+            p[0] = 1.0 / (size as f64);
+            hommel(p.iter_mut(), None).expect("valid p-values");
+            for &val in &p {
                 assert!((0.0..=1.0).contains(&val), "size={size} val={val:?}");
             }
         }
     }
 
     #[test]
-    fn hommel_compacts_hull_on_large_skewed_input() {
-        let mut state: u64 = 0x1234_5678_9ABC_DEF0;
-        let mut input = Vec::with_capacity(2000);
-        for _ in 0..2000_usize {
-            state ^= state >> 12;
-            state ^= state << 25;
-            state ^= state >> 27;
-            let bits = state.wrapping_mul(0x2545_F491_4F6C_DD1D);
-            let u = ((bits >> 11) as f64) * (1.0 / ((1_u64 << 53) as f64));
-            input.push(u * u * u);
-        }
-        let adj = run_hommel(&input, input.len());
-        for (&raw, &val) in input.iter().zip(&adj) {
-            assert!((raw..=1.0).contains(&val), "raw={raw:?} val={val:?}");
-        }
+    fn hommel_compacts_hull_without_losing_exactness() {
+        // Strictly convex curve of 160 points pushes `head >= 64` and triggers hull compaction.
+        let input: Vec<f64> = (1..=160_usize)
+            .map(|k| {
+                let u = (k as f64) / 160.0;
+                u * u * u
+            })
+            .collect();
+        assert_fast_matches_definition(&input, input.len());
     }
 
     fn unit_and_subnormals(max_len: usize) -> impl Strategy<Value = Vec<f64>> {

@@ -93,18 +93,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn by_matches_harmonic_scaled_bh() {
-        // H_4 = 1 + 1/2 + 1/3 + 1/4 = 25/12.
-        let h4 = 25.0_f64 / 12.0;
-        let mut got = [0.01, 0.04, 0.1, 0.5];
-        benjamini_yekutieli(got.iter_mut(), None).expect("valid p-values");
-        let want = [
-            (h4 * 4.0 * 0.01).min(1.0),
-            (h4 * 2.0 * 0.04).min(1.0),
-            (h4 * (4.0 / 3.0) * 0.1).min(1.0),
-            (h4 * 0.5).min(1.0),
-        ];
-        for (g, w) in got.iter().zip(want) {
+    fn by_applies_harmonic_scaled_reverse_cummin() {
+        // n = 4 => H_4 = 25/12.
+        // Reverse: (25/12)*1*0.6 = 1.25 -> 1.0; (25/12)*(4/3)*0.09 = 0.25;
+        // (25/12)*2*0.09 = 0.375 -> pulled to 0.25; (25/12)*4*0.015 = 0.125.
+        let mut p = [0.015_f64, 0.09, 0.09, 0.6];
+        benjamini_yekutieli(p.iter_mut(), None).expect("valid p-values");
+        let want = [0.125, 0.25, 0.25, 1.0];
+        for (g, w) in p.iter().zip(want) {
             assert!((g - w).abs() <= 1e-15, "got {g}, want {w}");
         }
     }
@@ -120,15 +116,31 @@ mod tests {
     }
 
     #[test]
-    fn harmonic_number_matches_high_precision_sums() {
-        // Sum the reciprocals at 80-digit precision, then round to f64.
+    fn harmonic_number_matches_small_and_cutoff_values() {
+        // Direct-sum branch (n <= 64) and the first asymptotic point (n = 65).
         for (n, expected) in [
-            (116, 5.335_110_007_857_328_f64),
-            (703, 7.133_283_625_645_956),
-            (1041, 7.525_632_964_014_845),
-            (1085, 7.567_011_689_581_245),
-            (1260, 7.716_479_437_753_754),
-            (15_024, 10.194_653_146_065_585),
+            (1, 1.0_f64),
+            (2, 1.5),
+            (4, 2.083_333_333_333_333_5), // 25 / 12
+            (64, 4.743_890_903_705_769),  // last direct-sum n
+            (65, 4.759_275_519_090_385),  // first asymptotic n
+        ] {
+            assert_eq!(harmonic_number(n).to_bits(), expected.to_bits(), "n={n}");
+        }
+    }
+
+    #[test]
+    fn harmonic_number_matches_high_precision_asymptotic_values() {
+        // Exact H_n = sum_{k=1..=n} (1 / k) rounded once to f64.
+        // Each n sits near a ±0.5 ULP midpoint, so dropping the leading-sum residual
+        // in `harmonic_asymptotic` pushes it across the rounding boundary by 1 ULP.
+        for (n, expected) in [
+            (116, 5.335_110_007_857_328_f64), // 5.33511000785732878 (+0.466 ULP)
+            (703, 7.133_283_625_645_956),     // 7.13328362564595561 (-0.413 ULP)
+            (1041, 7.525_632_964_014_845),    // 7.52563296401484430 (-0.472 ULP)
+            (1085, 7.567_011_689_581_245),    // 7.56701168958124579 (+0.473 ULP)
+            (1260, 7.716_479_437_753_754),    // 7.71647943775375339 (-0.438 ULP)
+            (15_024, 10.194_653_146_065_585), // 10.19465314606558600 (+0.480 ULP)
         ] {
             assert_eq!(harmonic_number(n).to_bits(), expected.to_bits(), "n={n}");
         }
@@ -143,13 +155,16 @@ mod tests {
 
     #[test]
     fn by_scales_subnormal_values() {
+        // n = 66 uses `harmonic_asymptotic`; exact `H_66 * 66 / 2 * 3885` rounds to 612_105 ULPs.
         let mut p = [f64::from_bits(3885); 2];
         benjamini_yekutieli(p.iter_mut(), Some(66)).expect("valid p-values");
         assert_eq!(p.map(f64::to_bits), [612_105; 2]);
     }
 
     #[test]
-    fn harmonic_asymptotic_matches_fast2sum_within_one_ulp() {
+    fn harmonic_number_stays_within_one_ulp_of_compensated_sum_past_cutoff() {
+        // Build an incremental Fast2Sum reference H_k and check `harmonic_number(k)`
+        // across the asymptotic branch (k = 65..=4096), plus the cutoff boundary k = 64.
         let mut sum = 1.0_f64;
         let mut comp = 0.0_f64;
         for k in 2..=4096_usize {
@@ -157,13 +172,18 @@ mod tests {
             let next = sum + term;
             comp += (sum - next) + term;
             sum = next;
-            if k >= 64 {
+            if k == 64 {
+                let ulps = harmonic_number(64)
+                    .to_bits()
+                    .abs_diff(harmonic_asymptotic(64).to_bits());
+                assert!(ulps <= 1, "cutoff k=64 ulps={ulps}");
+            } else if k > 64 {
                 let reference = sum + comp;
-                let approx = harmonic_asymptotic(k);
-                let ulps = reference.to_bits().abs_diff(approx.to_bits());
+                let got = harmonic_number(k);
+                let ulps = reference.to_bits().abs_diff(got.to_bits());
                 assert!(
                     ulps <= 1,
-                    "k={k}: reference={reference:.17e}, approx={approx:.17e}, ulps={ulps}"
+                    "k={k}: reference={reference:.17e}, got={got:.17e}, ulps={ulps}"
                 );
             }
         }
@@ -171,20 +191,10 @@ mod tests {
 
     #[test]
     fn by_preserves_f32_precision_for_large_n() {
-        let n_big = 100_000_000_usize;
-        let mut p32 = [2.7e-11_f32];
-        benjamini_yekutieli(p32.iter_mut(), Some(n_big)).expect("valid f32");
-
-        let mut p64 = [f64::from(2.7e-11_f32)];
-        benjamini_yekutieli(p64.iter_mut(), Some(n_big)).expect("valid f64");
-
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "compare single-rounded f64 reference against f32 output"
-        )]
-        let want32 = p64[0] as f32;
-        assert_eq!(p32[0].to_bits(), want32.to_bits());
-        assert!((p32[0] - 0.051_294_32_f32).abs() <= 1e-6_f32);
+        // Computing H_1e8 in f32 loses ~8% accuracy (~0.04699); f64 arithmetic yields 0.05129432.
+        let mut p = [2.7e-11_f32];
+        benjamini_yekutieli(p.iter_mut(), Some(100_000_000)).expect("valid f32");
+        assert_eq!(p[0].to_bits(), 0.051_294_32_f32.to_bits());
     }
 
     #[test]

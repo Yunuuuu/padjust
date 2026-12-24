@@ -35,48 +35,47 @@ mod tests {
 
     #[test]
     fn holm_sidak_enforces_step_down_cummax() {
-        // 1-(1-0.01)^3 = 0.029701; 1-(1-0.012)^2 = 0.023856 -> held at 0.029701; 0.04 unchanged
-        let mut got = [0.01, 0.012, 0.04];
-        holm_sidak(got.iter_mut(), None).expect("valid p-values");
-        let first = 1.0 - 0.99_f64.powi(3);
-        let want = [first, first, 0.04];
-        for (g, w) in got.iter().zip(want) {
+        // 1 - 0.9^3 = 0.271; 1 - 0.9^2 = 0.19 -> held at 0.271; 1 - 0.5^1 = 0.5.
+        let mut p = [0.1_f64, 0.1, 0.5];
+        holm_sidak(p.iter_mut(), None).expect("valid p-values");
+        let want = [0.271, 0.271, 0.5];
+        for (g, w) in p.iter().zip(want) {
             assert!((g - w).abs() <= 1e-15, "got {g}, want {w}");
         }
     }
 
     #[test]
     fn holm_sidak_supports_n_greater_than_len() {
-        let mut padded = [0.05, 0.2];
-        holm_sidak(padded.iter_mut(), Some(5)).expect("valid p-values");
-        let w0 = 1.0 - 0.95_f64.powi(5);
-        let w1 = w0.max(1.0 - 0.8_f64.powi(4));
-        assert!((padded[0] - w0).abs() <= 1e-15);
-        assert!((padded[1] - w1).abs() <= 1e-15);
+        // Exponents are 3 and 2: 1 - 0.8^3 = 0.488, 1 - 0.5^2 = 0.75.
+        let mut p = [0.2_f64, 0.5];
+        holm_sidak(p.iter_mut(), Some(3)).expect("valid p-values");
+        assert!((p[0] - 0.488).abs() <= 1e-15);
+        assert!((p[1] - 0.75).abs() <= 1e-15);
     }
 
     #[test]
     fn holm_sidak_assigns_identical_bits_to_ties() {
-        let mut ties = [0.02, 0.02, 0.02];
-        holm_sidak(ties.iter_mut(), None).expect("valid p-values");
-        let wt = 1.0 - 0.98_f64.powi(3);
-        for &g in &ties {
-            assert!((g - wt).abs() <= 1e-15);
-            assert_eq!(g.to_bits(), ties[0].to_bits());
-        }
+        let mut p = [0.1_f64, 0.1, 0.1];
+        holm_sidak(p.iter_mut(), None).expect("valid p-values");
+        assert!((p[0] - 0.271).abs() <= 1e-15);
+        assert_eq!(p[0].to_bits(), p[1].to_bits());
+        assert_eq!(p[1].to_bits(), p[2].to_bits());
     }
 
     #[test]
     fn holm_sidak_preserves_input_at_unit_exponent() {
-        let mut got = [0.001_f64, 0.25];
-        holm_sidak(got.iter_mut(), None).expect("valid p-values");
-        assert_eq!(got[1].to_bits(), 0.25_f64.to_bits());
+        // Last rank has exponent 1, so 0.25 must not drift via expm1(ln1p(-0.25)).
+        let mut p = [0.001_f64, 0.25];
+        holm_sidak(p.iter_mut(), None).expect("valid p-values");
+        assert_eq!(p[1].to_bits(), 0.25_f64.to_bits());
     }
 
     #[test]
     fn holm_sidak_keeps_running_max_at_unit_exponent() {
-        let mut got = [0.2_f64, 0.25];
-        holm_sidak(got.iter_mut(), None).expect("valid p-values");
-        assert_eq!(got[1].to_bits(), got[0].to_bits());
+        // 1 - 0.8^2 = 0.36 > 0.25, so the running max carries into the unit-exponent rank.
+        let mut p = [0.2_f64, 0.25];
+        holm_sidak(p.iter_mut(), None).expect("valid p-values");
+        assert!((p[0] - 0.36).abs() <= 1e-15);
+        assert_eq!(p[1].to_bits(), p[0].to_bits());
     }
 }

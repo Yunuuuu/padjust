@@ -44,14 +44,9 @@ mod tests {
 
     #[test]
     fn sidak_matches_closed_form() {
-        let input = [0.0, 0.01, 0.25, 0.5, 1.0];
-        let want = [
-            0.0,
-            1.0 - 0.99_f64.powi(5),
-            1.0 - 0.75_f64.powi(5),
-            1.0 - 0.5_f64.powi(5),
-            1.0,
-        ];
+        // n = 4: 1 - (1 - p)^4 for p in [0.0, 0.2, 0.5, 1.0].
+        let input = [0.0_f64, 0.2, 0.5, 1.0];
+        let want = [0.0, 0.5904, 0.9375, 1.0];
 
         let mut via_iter = input;
         sidak_iter(via_iter.iter_mut(), None).expect("valid p-values");
@@ -68,35 +63,33 @@ mod tests {
 
     #[test]
     fn sidak_slice_preserves_nans() {
-        let mut with_nan = [0.01, f64::NAN, 0.5];
-        sidak(&mut with_nan, Some(4)).expect("valid p-values");
-        assert!((with_nan[0] - (1.0 - 0.99_f64.powi(4))).abs() <= 1e-15);
-        assert!(with_nan[1].is_nan());
-        assert!((with_nan[2] - (1.0 - 0.5_f64.powi(4))).abs() <= 1e-15);
+        // n = 2: 1 - 0.5^2 = 0.75, 1 - 0.8^2 = 0.36.
+        let mut p = [0.5_f64, f64::NAN, 0.2];
+        sidak(&mut p, None).expect("valid p-values");
+        assert!((p[0] - 0.75).abs() <= 1e-15);
+        assert!(p[1].is_nan());
+        assert!((p[2] - 0.36).abs() <= 1e-15);
     }
 
     #[test]
     fn sidak_avoids_small_p_cancellation_f64() {
-        // 1 - (1 - 1e-12)^10 = 1e-11 - 45e-24 + ...
-        let mut tiny = [1e-12_f64];
-        sidak(&mut tiny, Some(10)).expect("valid p-values");
-        let expected_tiny = 1e-11_f64 - 4.5e-23_f64;
+        // 1 - (1 - 1e-12)^10 = 1e-11 - 4.5e-23 + ...
+        let mut p = [1e-12_f64];
+        sidak(&mut p, Some(10)).expect("valid p-values");
+        let want = 9.999_999_999_955e-12_f64;
         assert!(
-            (tiny[0] - expected_tiny).abs() <= 1e-26,
+            (p[0] - want).abs() <= 1e-26,
             "got {:.17e}, want {:.17e}",
-            tiny[0],
-            expected_tiny
+            p[0],
+            want
         );
     }
 
     #[test]
     fn sidak_avoids_small_p_underflow_f32() {
-        let mut tiny32 = [1e-9_f32];
-        sidak(&mut tiny32, Some(10)).expect("valid f32");
-        assert!(
-            (tiny32[0] - 1e-8_f32).abs() <= 1e-14_f32,
-            "got {:.8e}",
-            tiny32[0]
-        );
+        // Naive `1.0_f32 - (1.0 - 1e-9)^10` underflows to 0.0 in f32.
+        let mut p = [1e-9_f32];
+        sidak(&mut p, Some(10)).expect("valid f32");
+        assert!((p[0] - 1e-8_f32).abs() <= 1e-14_f32, "got {:.8e}", p[0]);
     }
 }

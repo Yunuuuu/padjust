@@ -47,6 +47,7 @@ mod tests {
 
     #[test]
     fn holm_f32_uses_n_beyond_f32_integer_precision() {
+        // n = 2^24 + 1 truncates to 2^24 in f32 (0.1875); f64 arithmetic keeps +1 (0.18750001).
         let n = (1 << 24) + 1;
         let mut p = [3.0_f32 * 2.0_f32.powi(-28)];
         holm(p.iter_mut(), Some(n)).expect("valid f32");
