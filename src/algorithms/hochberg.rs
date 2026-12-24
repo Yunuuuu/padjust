@@ -1,12 +1,14 @@
+use crate::Float;
+
 use super::min_non_nan;
 
-pub(crate) fn hochberg(slots: &mut [&mut f64], n: usize) {
+pub(crate) fn hochberg<T: Float>(slots: &mut [&mut T], n: usize) {
     let lp = slots.len();
     let base = n - lp + 1;
-    let mut running_min = 1.0_f64;
+    let mut running_min = T::ONE;
     for (step, slot) in slots.iter_mut().rev().enumerate() {
         // Hochberg (1988): adj_(k) = min(1, min_{r >= k} (n - r + 1) * p_(r))
-        let factor = (base + step) as f64;
+        let factor = T::from_usize(base + step);
         running_min = min_non_nan(running_min, factor * **slot);
         **slot = running_min;
     }

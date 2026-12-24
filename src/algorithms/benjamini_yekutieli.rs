@@ -1,23 +1,25 @@
+use crate::Float;
+
 use super::min_non_nan;
 
-pub(crate) fn benjamini_yekutieli(slots: &mut [&mut f64], n: usize) {
+pub(crate) fn benjamini_yekutieli<T: Float>(slots: &mut [&mut T], n: usize) {
     // Fast2Sum (valid since `sum >= 1.0 > term` for k >= 2) computes the
-    // harmonic number H_n = sum_{k=1..=n} (1 / k) to full `f64` precision.
-    let mut sum = 1.0_f64;
-    let mut comp = 0.0_f64;
+    // harmonic number H_n = sum_{k=1..=n} (1 / k) to full scalar precision.
+    let mut sum = T::ONE;
+    let mut comp = T::ZERO;
     for k in 2..=n {
-        let term = 1.0 / (k as f64);
+        let term = T::ONE / T::from_usize(k);
         let next = sum + term;
         comp += (sum - next) + term;
         sum = next;
     }
-    let qn = (sum + comp) * (n as f64);
+    let qn = (sum + comp) * T::from_usize(n);
 
     let lp = slots.len();
-    let mut running_min = 1.0_f64;
+    let mut running_min = T::ONE;
     for (step, slot) in slots.iter_mut().rev().enumerate() {
         // Benjamini & Yekutieli (2001): adj_(k) = min(1, min_{r >= k} (H_n * n / r) * p_(r))
-        let rank = (lp - step) as f64;
+        let rank = T::from_usize(lp - step);
         running_min = min_non_nan(running_min, (qn / rank) * **slot);
         **slot = running_min;
     }

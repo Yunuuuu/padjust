@@ -3,7 +3,7 @@
 Multiple-testing p-value adjustment in Rust.
 
 - **`no_std` compatible**.
-- **Minimal in-place iterator API**: just `adjust` and `adjust_with_n`, accepting any `IntoIterator<Item = &mut f64>` (`&mut [f64]`, `&mut Vec<f64>`, mapped struct fields, etc.).
+- **Minimal in-place iterator API**: just `adjust` and `adjust_with_n`, accepting any `IntoIterator<Item = &mut T>` for `f32` and `f64` (`&mut [f64]`, `&mut [f32]`, `&mut Vec<f64>`, mapped struct fields, etc.).
 - **R parity**: methods shared with R's `stats::p.adjust` match its results and `NaN` handling.
 
 ## Methods

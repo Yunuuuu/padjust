@@ -1,6 +1,8 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::Float;
+
 use super::{clamp_one, max_non_nan};
 
 /// Exact Hommel adjustment on ascending-sorted slots in `[0.0, 1.0]` (`n >= 2`).
@@ -9,7 +11,7 @@ use super::{clamp_one, max_non_nan};
 /// `n >= 3` computes `adj_i = max_{j=1..=n} (j * min(p_i, c_j))` in O(lp) time
 /// and space via Meijer, Krebs, & Goeman (2019), handling `n > lp` without
 /// materializing the `n - lp` implicit trailing ones.
-pub(crate) fn hommel(slots: &mut [&mut f64], n: usize) {
+pub(crate) fn hommel<T: Float>(slots: &mut [&mut T], n: usize) {
     if n == 2 {
         super::hochberg(slots, n);
         return;
@@ -20,18 +22,18 @@ pub(crate) fn hommel(slots: &mut [&mut f64], n: usize) {
 
     // Store `(y_opt, denom)` un-divided for `j = pad + 1 + idx` so we can
     // evaluate `(j * y_opt) / denom` in R's order without subnormal underflow.
-    let mut opt_high: Vec<(f64, usize)> = Vec::with_capacity(lp);
+    let mut opt_high: Vec<(T, usize)> = Vec::with_capacity(lp);
 
     // Lower convex hull of `(k, p_k)` stored in decreasing `x` order inside
     // `hull[head..]`: push smaller `x` at the back, advance `head` to drop
     // dominated larger `x`.
-    let mut hull: Vec<(usize, f64)> = Vec::with_capacity(lp.min(256) + 2);
+    let mut hull: Vec<(usize, T)> = Vec::with_capacity(lp.min(256) + 2);
     let mut head = 0_usize;
 
     if pad > 0 {
         // Among implicit trailing `(lp + 1, 1.0)..=(n, 1.0)`, only `(n, 1.0)`
         // can minimize slope from `(m, 0)` for `m < lp`.
-        hull.push((n, 1.0));
+        hull.push((n, T::ONE));
     }
 
     for idx in 0..lp {
@@ -51,8 +53,8 @@ pub(crate) fn hommel(slots: &mut [&mut f64], n: usize) {
             let len = hull.len();
             let (x_a, y_a) = hull[len - 1];
             let (x_b, y_b) = hull[len - 2];
-            let lhs = (y_a - y_new) * ((x_b - x_a) as f64);
-            let rhs = (y_b - y_a) * ((x_a - x_new) as f64);
+            let lhs = (y_a - y_new) * T::from_usize(x_b - x_a);
+            let rhs = (y_b - y_a) * T::from_usize(x_a - x_new);
             if lhs >= rhs {
                 hull.pop();
             } else {
@@ -65,8 +67,8 @@ pub(crate) fn hommel(slots: &mut [&mut f64], n: usize) {
         while hull.len() - head >= 2 {
             let (x_back, y_back) = hull[head];
             let (x_prev, y_prev) = hull[head + 1];
-            let lhs = y_back * ((x_prev - m) as f64);
-            let rhs = y_prev * ((x_back - m) as f64);
+            let lhs = y_back * T::from_usize(x_prev - m);
+            let rhs = y_prev * T::from_usize(x_back - m);
             if lhs >= rhs {
                 head += 1;
             } else {
@@ -78,12 +80,12 @@ pub(crate) fn hommel(slots: &mut [&mut f64], n: usize) {
         opt_high.push((y_opt, x_opt - m));
     }
 
-    let mut suffix_max = vec![0.0_f64; lp + 1];
-    let mut running_suffix = 0.0_f64;
+    let mut suffix_max = vec![T::ZERO; lp + 1];
+    let mut running_suffix = T::ZERO;
     for idx in (0..lp).rev() {
-        let j = (pad + 1 + idx) as f64;
+        let j = T::from_usize(pad + 1 + idx);
         let (y_opt, denom) = opt_high[idx];
-        let jc = (j * y_opt) / (denom as f64);
+        let jc = (j * y_opt) / T::from_usize(denom);
         running_suffix = max_non_nan(running_suffix, jc);
         suffix_max[idx] = running_suffix;
     }
@@ -91,12 +93,12 @@ pub(crate) fn hommel(slots: &mut [&mut f64], n: usize) {
     // Two-pointer sweep: `c_j` is non-increasing, so the split `y_opt >= val * denom`
     // moves monotonically left as `val` increases.
     let mut ptr = lp;
-    let pad_f = pad as f64;
+    let pad_f = T::from_usize(pad);
     for slot in slots.iter_mut() {
         let val = **slot;
         while ptr > 0 {
             let (y_opt, denom) = opt_high[ptr - 1];
-            if y_opt < val * (denom as f64) {
+            if y_opt < val * T::from_usize(denom) {
                 ptr -= 1;
             } else {
                 break;
@@ -104,7 +106,7 @@ pub(crate) fn hommel(slots: &mut [&mut f64], n: usize) {
         }
 
         let adjusted = if ptr > 0 {
-            let j_star = (pad + ptr) as f64;
+            let j_star = T::from_usize(pad + ptr);
             max_non_nan(j_star * val, suffix_max[ptr])
         } else {
             // For `j <= pad`, `c_j = 1/j` gives closed-form max `min(pad * val, 1.0)`.

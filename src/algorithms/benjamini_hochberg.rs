@@ -1,12 +1,14 @@
+use crate::Float;
+
 use super::min_non_nan;
 
-pub(crate) fn benjamini_hochberg(slots: &mut [&mut f64], n: usize) {
+pub(crate) fn benjamini_hochberg<T: Float>(slots: &mut [&mut T], n: usize) {
     let lp = slots.len();
-    let nf = n as f64;
-    let mut running_min = 1.0_f64;
+    let nf = T::from_usize(n);
+    let mut running_min = T::ONE;
     for (step, slot) in slots.iter_mut().rev().enumerate() {
         // Benjamini & Hochberg (1995): adj_(k) = min(1, min_{r >= k} (n / r) * p_(r))
-        let rank = (lp - step) as f64;
+        let rank = T::from_usize(lp - step);
         running_min = min_non_nan(running_min, (nf / rank) * **slot);
         **slot = running_min;
     }

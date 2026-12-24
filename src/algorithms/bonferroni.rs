@@ -1,8 +1,10 @@
+use crate::Float;
+
 use super::clamp_one;
 
-pub(crate) fn bonferroni(slots: &mut [&mut f64], n: usize) {
+pub(crate) fn bonferroni<T: Float>(slots: &mut [&mut T], n: usize) {
     // adj_i = min(1, n * p_i)
-    let nf = n as f64;
+    let nf = T::from_usize(n);
     for slot in slots.iter_mut() {
         **slot = clamp_one(nf * **slot);
     }

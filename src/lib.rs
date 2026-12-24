@@ -4,9 +4,9 @@
 //! p-value adjustment:
 //!
 //! - **Iterator input**: [`adjust`] and [`adjust_with_n`] accept any
-//!   `IntoIterator<Item = &mut f64>`, including `&mut [f64]`, `&mut Vec<f64>`,
-//!   `&mut [f64; N]`, and mapped struct fields such as
-//!   `values.iter_mut().map(|v| &mut v.p)`.
+//!   `IntoIterator<Item = &mut T>` where `T: Float` (`f32` or `f64`), including
+//!   `&mut [f64]`, `&mut [f32]`, `&mut Vec<f64>`, `&mut [f64; N]`, and mapped
+//!   struct fields such as `values.iter_mut().map(|v| &mut v.p)`.
 //! - **`NaN` handling**: `NaN` values are left untouched and excluded from
 //!   adjustment. When `n` is omitted, it defaults to the number of **non-`NaN`**
 //!   values (matching R's `n = length(p)` after filtering `!is.na(p)`).
@@ -32,7 +32,7 @@
 //! use padjust::{Method, adjust, adjust_with_n};
 //!
 //! # fn main() -> Result<(), padjust::Error> {
-//! let mut p = [0.001, 0.01, 0.04, 0.2];
+//! let mut p = [0.001_f64, 0.01, 0.04, 0.2];
 //! adjust(&mut p, Method::BH)?;
 //! assert!((p[0] - 0.004).abs() < 1e-12);
 //! assert!((p[1] - 0.020).abs() < 1e-12);
@@ -40,9 +40,15 @@
 //! assert!((p[3] - 0.200).abs() < 1e-12);
 //!
 //! // Explicit comparison count larger than the observed subset:
-//! let mut subset = [0.01, 0.05];
+//! let mut subset = [0.01_f64, 0.05];
 //! adjust_with_n(&mut subset, Method::Bonferroni, 10)?;
 //! assert_eq!(subset, [0.1, 0.5]);
+//!
+//! // Adjust `f32` values in place:
+//! let mut p32 = [0.01_f32, 0.04];
+//! adjust(&mut p32, Method::BH)?;
+//! assert!((p32[0] - 0.02).abs() < 1e-6);
+//! assert!((p32[1] - 0.04).abs() < 1e-6);
 //!
 //! // Adjust struct fields in place:
 //! struct PValue { p: f64 }
@@ -68,15 +74,18 @@ use core::str::FromStr;
 
 mod algorithms;
 mod error;
+mod float;
 
 pub use crate::error::Error;
+pub use crate::float::Float;
 
 /// Adjusts p-values in place for multiple comparisons using `method`.
 ///
 /// Equivalent to [`method.adjust(p)`](Method::adjust). Accepts any iterator
-/// yielding `&mut f64` (`&mut [f64]`, `&mut Vec<f64>`, `&mut [f64; N]`, mapped
-/// fields, etc.). The number of comparisons `n` defaults to the count of
-/// non-`NaN` values, and `NaN` entries are left untouched.
+/// yielding `&mut T` where `T: Float` (`f32` or `f64`), including `&mut [f64]`,
+/// `&mut [f32]`, `&mut Vec<f64>`, `&mut [f64; N]`, mapped fields, etc. The
+/// number of comparisons `n` defaults to the count of non-`NaN` values, and
+/// `NaN` entries are left untouched.
 ///
 /// # Errors
 ///
@@ -94,13 +103,19 @@ pub use crate::error::Error;
 /// assert!((p[0] - 0.02).abs() < 1e-12);
 /// assert!(p[1].is_nan());
 /// assert!((p[2] - 0.08).abs() < 1e-12);
+///
+/// let mut p32 = [0.01_f32, 0.04_f32];
+/// adjust(&mut p32, Method::BH)?;
+/// assert!((p32[0] - 0.02_f32).abs() < 1e-6);
+/// assert!((p32[1] - 0.04_f32).abs() < 1e-6);
 /// # Ok(())
 /// # }
 /// ```
 #[inline]
-pub fn adjust<'a, I>(p: I, method: Method) -> Result<(), Error>
+pub fn adjust<'a, T, I>(p: I, method: Method) -> Result<(), Error>
 where
-    I: IntoIterator<Item = &'a mut f64>,
+    T: Float + 'a,
+    I: IntoIterator<Item = &'a mut T>,
 {
     method.adjust(p)
 }
@@ -125,7 +140,7 @@ where
 /// use padjust::{Method, adjust_with_n};
 ///
 /// # fn main() -> Result<(), padjust::Error> {
-/// let mut p = [0.01, 0.04];
+/// let mut p = [0.01_f64, 0.04];
 /// adjust_with_n(&mut p, Method::Holm, 5)?;
 /// assert!((p[0] - 0.05).abs() < 1e-12);
 /// assert!((p[1] - 0.16).abs() < 1e-12);
@@ -133,9 +148,10 @@ where
 /// # }
 /// ```
 #[inline]
-pub fn adjust_with_n<'a, I>(p: I, method: Method, n: usize) -> Result<(), Error>
+pub fn adjust_with_n<'a, T, I>(p: I, method: Method, n: usize) -> Result<(), Error>
 where
-    I: IntoIterator<Item = &'a mut f64>,
+    T: Float + 'a,
+    I: IntoIterator<Item = &'a mut T>,
 {
     method.adjust_with_n(p, n)
 }
@@ -216,8 +232,9 @@ impl Method {
 
     /// Adjusts p-values in place with `n` defaulting to the non-`NaN` count.
     ///
-    /// Accepts any iterator yielding `&mut f64` (`&mut [f64]`, `&mut Vec<f64>`,
-    /// `&mut [f64; N]`, or mapped fields like `values.iter_mut().map(|v| &mut v.p)`).
+    /// Accepts any iterator yielding `&mut T` where `T: Float` (`f32` or
+    /// `f64`), including `&mut [f64]`, `&mut [f32]`, `&mut Vec<f64>`,
+    /// `&mut [f64; N]`, or mapped fields like `values.iter_mut().map(|v| &mut v.p)`.
     /// `NaN` entries are left untouched.
     ///
     /// # Errors
@@ -240,9 +257,10 @@ impl Method {
     /// # }
     /// ```
     #[inline]
-    pub fn adjust<'a, I>(self, p: I) -> Result<(), Error>
+    pub fn adjust<'a, T, I>(self, p: I) -> Result<(), Error>
     where
-        I: IntoIterator<Item = &'a mut f64>,
+        T: Float + 'a,
+        I: IntoIterator<Item = &'a mut T>,
     {
         self.dispatch(p.into_iter(), None)
     }
@@ -265,7 +283,7 @@ impl Method {
     /// use padjust::Method;
     ///
     /// # fn main() -> Result<(), padjust::Error> {
-    /// let mut p = [0.01, 0.04];
+    /// let mut p = [0.01_f64, 0.04];
     /// Method::Holm.adjust_with_n(&mut p, 5)?;
     /// assert!((p[0] - 0.05).abs() < 1e-12);
     /// assert!((p[1] - 0.16).abs() < 1e-12);
@@ -273,17 +291,19 @@ impl Method {
     /// # }
     /// ```
     #[inline]
-    pub fn adjust_with_n<'a, I>(self, p: I, n: usize) -> Result<(), Error>
+    pub fn adjust_with_n<'a, T, I>(self, p: I, n: usize) -> Result<(), Error>
     where
-        I: IntoIterator<Item = &'a mut f64>,
+        T: Float + 'a,
+        I: IntoIterator<Item = &'a mut T>,
     {
         self.dispatch(p.into_iter(), Some(n))
     }
 
     #[inline]
-    fn dispatch<'a, I>(self, iter: I, explicit_n: Option<usize>) -> Result<(), Error>
+    fn dispatch<'a, T, I>(self, iter: I, explicit_n: Option<usize>) -> Result<(), Error>
     where
-        I: Iterator<Item = &'a mut f64>,
+        T: Float + 'a,
+        I: Iterator<Item = &'a mut T>,
     {
         match self {
             Self::None => Self::dispatch_none(iter, explicit_n),
@@ -292,18 +312,20 @@ impl Method {
         }
     }
 
-    fn dispatch_none<'a, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
+    fn dispatch_none<'a, T, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
     where
-        I: Iterator<Item = &'a mut f64>,
+        T: Float + 'a,
+        I: Iterator<Item = &'a mut T>,
     {
         let non_nan_len = validate_only(iter)?;
         resolve_n(explicit_n, non_nan_len)?;
         Ok(())
     }
 
-    fn dispatch_bonferroni<'a, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
+    fn dispatch_bonferroni<'a, T, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
     where
-        I: Iterator<Item = &'a mut f64>,
+        T: Float + 'a,
+        I: Iterator<Item = &'a mut T>,
     {
         let mut slots = collect_validated_slots(iter)?;
         let non_nan_len = slots.len();
@@ -315,9 +337,10 @@ impl Method {
         Ok(())
     }
 
-    fn dispatch_rank_based<'a, I>(self, iter: I, explicit_n: Option<usize>) -> Result<(), Error>
+    fn dispatch_rank_based<'a, T, I>(self, iter: I, explicit_n: Option<usize>) -> Result<(), Error>
     where
-        I: Iterator<Item = &'a mut f64>,
+        T: Float + 'a,
+        I: Iterator<Item = &'a mut T>,
     {
         let mut slots = collect_validated_slots(iter)?;
         let non_nan_len = slots.len();
@@ -404,16 +427,20 @@ fn resolve_n(explicit_n: Option<usize>, non_nan_len: usize) -> Result<usize, Err
     }
 }
 
-fn validate_only<'a, I>(iter: I) -> Result<usize, Error>
+fn validate_only<'a, T, I>(iter: I) -> Result<usize, Error>
 where
-    I: Iterator<Item = &'a mut f64>,
+    T: Float + 'a,
+    I: Iterator<Item = &'a mut T>,
 {
     let mut non_nan_len = 0_usize;
     for (index, slot) in iter.enumerate() {
         let value = *slot;
         if !value.is_nan() {
-            if !(0.0..=1.0).contains(&value) {
-                return Err(Error::InvalidPValue { index, value });
+            if !(T::ZERO..=T::ONE).contains(&value) {
+                return Err(Error::InvalidPValue {
+                    index,
+                    value: value.into(),
+                });
             }
             non_nan_len += 1;
         }
@@ -421,16 +448,20 @@ where
     Ok(non_nan_len)
 }
 
-fn collect_validated_slots<'a, I>(iter: I) -> Result<Vec<&'a mut f64>, Error>
+fn collect_validated_slots<'a, T, I>(iter: I) -> Result<Vec<&'a mut T>, Error>
 where
-    I: Iterator<Item = &'a mut f64>,
+    T: Float + 'a,
+    I: Iterator<Item = &'a mut T>,
 {
     let mut slots = Vec::with_capacity(iter.size_hint().0);
     for (index, slot) in iter.enumerate() {
         let value = *slot;
         if !value.is_nan() {
-            if !(0.0..=1.0).contains(&value) {
-                return Err(Error::InvalidPValue { index, value });
+            if !(T::ZERO..=T::ONE).contains(&value) {
+                return Err(Error::InvalidPValue {
+                    index,
+                    value: value.into(),
+                });
             }
             slots.push(slot);
         }
@@ -821,7 +852,7 @@ mod tests {
         }
 
         // n == 0 fails for non-empty valid input.
-        let mut single = [0.5];
+        let mut single = [0.5_f64];
         for &method in Method::ALL {
             assert_eq!(
                 adjust_with_n(&mut single, method, 0),
@@ -876,7 +907,7 @@ mod tests {
         }
 
         // Subslice, strided, filtered (`size_hint().0 == 0`), and flattened.
-        let mut arr = [0.99, 0.04, 0.001, 0.2, 0.88];
+        let mut arr = [0.99_f64, 0.04, 0.001, 0.2, 0.88];
         adjust(&mut arr[1..4], Method::Bonferroni).expect("valid subslice");
         assert_eq!(arr[0].to_bits(), 0.99_f64.to_bits());
         assert_approx_eq(&arr[1..4], &[0.12, 0.003, 0.6], 1e-15, "subslice");
@@ -1076,6 +1107,106 @@ mod tests {
                     prop_assert_eq!(got.to_bits(), orig.to_bits(), "mutated index {}", i);
                 }
             }
+        }
+
+        #[test]
+        fn f32_matches_f64_within_precision(
+            p in pvalues_with_nans_f32(48),
+            extra_n in 0_usize..=20,
+        ) {
+            let non_nan_len = p.iter().filter(|x| !x.is_nan()).count();
+            let n = non_nan_len + extra_n;
+            let p64: Vec<f64> = p.iter().map(|&x| f64::from(x)).collect();
+
+            for &method in Method::ALL {
+                let mut got32 = p.clone();
+                adjust_with_n(&mut got32, method, n).expect("valid f32");
+
+                let mut want64 = p64.clone();
+                adjust_with_n(&mut want64, method, n).expect("valid f64");
+
+                for (i, (&g, &w)) in got32.iter().zip(want64.iter()).enumerate() {
+                    if w.is_nan() {
+                        prop_assert!(g.is_nan(), "method={method} idx={i}: expected NaN");
+                    } else {
+                        let diff = (f64::from(g) - w).abs();
+                        let tol = 1e-6_f64.max(w * 1e-5);
+                        prop_assert!(
+                            diff <= tol,
+                            "method={method} idx={i}: got {g:?}, want {w:?}, diff {diff:.3e}"
+                        );
+                        prop_assert!((0.0_f32..=1.0_f32).contains(&g));
+                    }
+                }
+            }
+        }
+    }
+
+    fn pvalues_with_nans_f32(max_len: usize) -> impl Strategy<Value = Vec<f32>> {
+        let elem = prop_oneof![
+            8 => 0.0_f32..=1.0_f32,
+            1 => (1_u32..=16_u32).prop_map(f32::from_bits),
+            1 => Just(0.0_f32),
+            1 => Just(-0.0_f32),
+            1 => Just(1.0_f32),
+            2 => Just(f32::NAN),
+        ];
+        prop::collection::vec(elem, 0..=max_len)
+    }
+
+    #[test]
+    fn f32_validation_and_iterators_work_in_place() {
+        struct PValue32 {
+            p: f32,
+        }
+
+        let mut values = [
+            PValue32 { p: 0.04 },
+            PValue32 { p: f32::NAN },
+            PValue32 { p: 0.001 },
+            PValue32 { p: 0.2 },
+            PValue32 { p: 0.01 },
+        ];
+        adjust(values.iter_mut().map(|v| &mut v.p), Method::BH).expect("valid f32");
+        assert!((values[0].p - 0.053_333_335_f32).abs() <= f32::EPSILON);
+        assert!(values[1].p.is_nan());
+        assert!((values[2].p - 0.004_f32).abs() <= f32::EPSILON);
+        assert!((values[3].p - 0.2_f32).abs() <= f32::EPSILON);
+        assert!((values[4].p - 0.02_f32).abs() <= f32::EPSILON);
+
+        // Invalid f32 values fail atomically with lossless f64 value in Error.
+        for bad in [
+            -1e-7_f32,
+            1.0_f32 + f32::EPSILON,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            let mut buf = [0.01_f32, f32::NAN, bad, 0.2_f32];
+            for &method in Method::ALL {
+                let err = adjust(&mut buf, method).expect_err("invalid f32");
+                assert_eq!(
+                    err,
+                    Error::InvalidPValue {
+                        index: 2,
+                        value: f64::from(bad),
+                    }
+                );
+                assert_eq!(buf[0].to_bits(), 0.01_f32.to_bits());
+                assert!(buf[1].is_nan());
+                assert_eq!(buf[2].to_bits(), bad.to_bits());
+                assert_eq!(buf[3].to_bits(), 0.2_f32.to_bits());
+            }
+        }
+
+        // Empty f32 iterator and invalid n.
+        for &method in Method::ALL {
+            adjust(core::iter::empty::<&mut f32>(), method).expect("empty f32 iter");
+            let mut single = [0.5_f32];
+            assert_eq!(
+                adjust_with_n(&mut single, method, 0),
+                Err(Error::InvalidCount { n: 0, min_n: 1 })
+            );
+            assert_eq!(single[0].to_bits(), 0.5_f32.to_bits());
         }
     }
 }
