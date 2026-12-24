@@ -164,6 +164,9 @@ impl Method {
 
     /// Returns the canonical name for this method.
     ///
+    /// Parameterized variants (`QValue`, `TwoStageBH`, `TwoStageBKY`) return
+    /// their method name without encoding their [`Pi0`] or [`Alpha`] parameter.
+    ///
     /// # Examples
     ///
     /// ```
@@ -361,6 +364,7 @@ impl Method {
 }
 
 impl fmt::Display for Method {
+    /// Formats the canonical method name returned by [`Method::as_str`].
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
@@ -379,6 +383,10 @@ impl FromStr for Method {
     /// (`"simes-hochberg"`, `"fdr_bh"`, `"fdr_by"`, `"fdr_tsbh"`,
     /// `"fdr_tsbky"`, `"fdr_twostage"`, `"benjamini-hochberg"`,
     /// `"benjamini-yekutieli"`, `"storey"`, `"q-value"`, `"holm_sidak"`).
+    ///
+    /// Parameterized variants are constructed with their default parameters
+    /// ([`Pi0::default`] for `QValue` and [`Alpha::default`] for `TwoStageBH`
+    /// and `TwoStageBKY`).
     ///
     /// # Errors
     ///
