@@ -118,92 +118,75 @@ pub(crate) fn hommel(slots: &mut [&mut f64], n: usize) {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
 
-    /// Literal R `stats::p.adjust(..., method = "hommel")` recurrence for cross-checking.
-    fn hommel_r_exact(p: &mut [f64], n: usize) {
+    /// Direct O(n^2) evaluation of Hommel's (1988) closed-testing definition:
+    /// `adj_(i) = max_{j=1..=n} min(j * p_(i), min_{r=1..=j} (j * p_(n-j+r) / r))`.
+    fn hommel_definition(p: &[f64], n: usize) -> Vec<f64> {
         let lp = p.len();
-        let mut padded: Vec<(usize, f64)> = Vec::with_capacity(n);
-        for (pos, &val) in p.iter().enumerate() {
-            padded.push((pos, val));
-        }
-        for pos in lp..n {
-            padded.push((pos, 1.0));
-        }
+        let mut sorted: Vec<(Option<usize>, f64)> = p
+            .iter()
+            .enumerate()
+            .map(|(i, &val)| (Some(i), val))
+            .collect();
+        sorted.resize(n, (None, 1.0));
+        sorted.sort_by(|a, b| a.1.total_cmp(&b.1));
 
-        padded.sort_by(|a, b| a.1.total_cmp(&b.1));
-
-        let mut min_ratio = f64::INFINITY;
-        for (idx, &(_, val)) in padded.iter().enumerate() {
-            let ratio = (n as f64) * val / ((idx + 1) as f64);
-            min_ratio = if idx == 0 {
-                ratio
-            } else {
-                min_ratio.min(ratio)
-            };
-        }
-
-        let mut pa = vec![min_ratio; n];
-        let mut q = vec![min_ratio; n];
-
-        for j in (2..n).rev() {
+        let mut jc = vec![0.0_f64; n + 1];
+        for (j, slot) in jc.iter_mut().enumerate().skip(1) {
             let jf = j as f64;
-            let split = n - j + 1;
-
-            let mut q1 = f64::INFINITY;
-            for (offset, &(_, val)) in padded[split..n].iter().enumerate() {
-                let denom = (offset + 2) as f64;
-                let cand = jf * val / denom;
-                q1 = if offset == 0 { cand } else { q1.min(cand) };
+            let start = n - j;
+            let mut best = f64::INFINITY;
+            for r in 1..=j {
+                best = best.min((jf * sorted[start + r - 1].1) / (r as f64));
             }
-
-            for k in 0..split {
-                q[k] = (jf * padded[k].1).min(q1);
-            }
-            let tail_val = q[split - 1];
-            for slot in &mut q[split..n] {
-                *slot = tail_val;
-            }
-
-            for k in 0..n {
-                pa[k] = pa[k].max(q[k]);
-            }
+            *slot = best;
         }
 
-        for k in 0..n {
-            let (orig_pos, val) = padded[k];
-            if orig_pos < lp {
-                p[orig_pos] = pa[k].max(val);
+        let mut out = vec![0.0_f64; lp];
+        for &(orig_opt, pi) in &sorted {
+            if let Some(orig) = orig_opt {
+                let mut adj = 0.0_f64;
+                for (j, &jc_j) in jc.iter().enumerate().skip(1) {
+                    adj = adj.max(((j as f64) * pi).min(jc_j));
+                }
+                out[orig] = adj.min(1.0);
             }
         }
+        out
     }
 
-    fn assert_fast_matches_exact(input: &[f64], n: usize) {
-        let mut fast = input.to_vec();
-        let mut slots: Vec<&mut f64> = fast.iter_mut().collect();
+    fn run_hommel(input: &[f64], n: usize) -> Vec<f64> {
+        let mut out = input.to_vec();
+        let mut slots: Vec<&mut f64> = out.iter_mut().collect();
         slots.sort_unstable_by_key(|s| (**s).abs().to_bits());
         hommel(&mut slots, n);
+        out
+    }
 
-        let mut exact = input.to_vec();
-        hommel_r_exact(&mut exact, n);
+    fn assert_fast_matches_definition(input: &[f64], n: usize) {
+        let fast = run_hommel(input, n);
+        let expected = hommel_definition(input, n);
 
-        for (i, (&f, &e)) in fast.iter().zip(exact.iter()).enumerate() {
+        for (i, (&f, &e)) in fast.iter().zip(expected.iter()).enumerate() {
             assert_eq!(
                 f.to_bits(),
                 e.to_bits(),
-                "mismatch at index {i} for input={input:?}, n={n}: fast={f:?}, exact={e:?}"
+                "mismatch at index {i} for input={input:?}, n={n}: fast={f:?}, def={e:?}"
             );
         }
     }
 
     #[test]
-    fn fast_matches_r_exact_on_unit_and_subnormal_cases() {
-        assert_fast_matches_exact(&[0.04, 0.001, 0.2, 0.01, 0.05], 5);
-        assert_fast_matches_exact(&[0.04, 0.001, 0.2, 0.01, 0.05], 12);
-        assert_fast_matches_exact(&[0.2], 5);
-        assert_fast_matches_exact(&[0.0, 0.0, 0.5, 1.0], 4);
-        assert_fast_matches_exact(&[0.03, 0.03, 0.03, 0.03], 6);
-        assert_fast_matches_exact(
+    fn fast_matches_definition_on_unit_and_subnormal_cases() {
+        assert_fast_matches_definition(&[0.04, 0.001, 0.2, 0.01, 0.05], 5);
+        assert_fast_matches_definition(&[0.04, 0.001, 0.2, 0.01, 0.05], 12);
+        assert_fast_matches_definition(&[0.2], 5);
+        assert_fast_matches_definition(&[0.0, 0.0, 0.5, 1.0], 4);
+        assert_fast_matches_definition(&[0.03, 0.03, 0.03, 0.03], 6);
+        assert_fast_matches_definition(
             &[
                 f64::from_bits(1),
                 f64::from_bits(1),
@@ -212,7 +195,7 @@ mod tests {
             ],
             4,
         );
-        assert_fast_matches_exact(
+        assert_fast_matches_definition(
             &[
                 f64::from_bits(1),
                 f64::from_bits(2),
@@ -222,5 +205,96 @@ mod tests {
             ],
             8,
         );
+    }
+
+    #[test]
+    fn n_equals_two_delegates_to_hochberg_and_pad_branch_matches() {
+        assert_fast_matches_definition(&[0.02, 0.04], 2);
+        assert_fast_matches_definition(&[0.02], 2);
+        // Triggers `ptr == 0` branch (`val > c_{pad + 1}`).
+        assert_fast_matches_definition(&[0.6, 0.9], 5);
+        assert_fast_matches_definition(&[0.2, 0.8], 4);
+    }
+
+    #[test]
+    fn huge_n_and_overshoot_guard_and_hull_compaction() {
+        // n = 1_000_000_000 with lp = 2 must run in O(lp) time and space.
+        let got = run_hommel(&[1e-12, 1e-10], 1_000_000_000);
+        assert!((got[0] - 1e-3).abs() <= 1e-12);
+        assert!((got[1] - 0.099_999_999_9).abs() <= 1e-12);
+
+        // Denominators where `(j * (1.0 / j))` can round above 1.0 without guard.
+        for size in [7_usize, 29, 41, 49, 55] {
+            let mut ones = vec![1.0_f64; size];
+            ones[0] = 1.0 / (size as f64);
+            for val in run_hommel(&ones, size) {
+                assert!((0.0..=1.0).contains(&val), "size={size} val={val:?}");
+            }
+        }
+
+        // Large skewed input exercises hull compaction (`head >= 64`).
+        let mut state: u64 = 0x1234_5678_9ABC_DEF0;
+        let mut input = Vec::with_capacity(2000);
+        for _ in 0..2000_usize {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            let bits = state.wrapping_mul(0x2545_F491_4F6C_DD1D);
+            let u = ((bits >> 11) as f64) * (1.0 / ((1_u64 << 53) as f64));
+            input.push(u * u * u);
+        }
+        let adj = run_hommel(&input, input.len());
+        for (&raw, &val) in input.iter().zip(&adj) {
+            assert!((raw..=1.0).contains(&val), "raw={raw:?} val={val:?}");
+        }
+    }
+
+    fn unit_and_subnormals(max_len: usize) -> impl Strategy<Value = Vec<f64>> {
+        let elem = prop_oneof![
+            8 => 0.0_f64..=1.0_f64,
+            1 => (1_u64..=16_u64).prop_map(f64::from_bits),
+            1 => Just(0.0_f64),
+            1 => Just(1.0_f64),
+        ];
+        prop::collection::vec(elem, 1..=max_len)
+    }
+
+    proptest! {
+        #[test]
+        fn fast_matches_definition_prop(
+            p in unit_and_subnormals(60),
+            extra_n in 0_usize..=25,
+        ) {
+            let n = (p.len() + extra_n).max(2);
+            let got = run_hommel(&p, n);
+            let expected = hommel_definition(&p, n);
+            for (i, (&g, &w)) in got.iter().zip(expected.iter()).enumerate() {
+                prop_assert!(
+                    (g - w).abs() <= 1e-13,
+                    "idx {i} (n={n}, lp={}): got {g:?}, want {w:?}, diff {}",
+                    p.len(),
+                    (g - w).abs()
+                );
+            }
+        }
+
+        #[test]
+        fn n_equals_two_matches_hochberg_prop(
+            a in 0.0_f64..=1.0_f64,
+            b in 0.0_f64..=1.0_f64,
+        ) {
+            let mut homm = [a, b];
+            let mut h_slots: Vec<&mut f64> = homm.iter_mut().collect();
+            h_slots.sort_unstable_by_key(|s| (**s).abs().to_bits());
+            hommel(&mut h_slots, 2);
+
+            let mut hoch = [a, b];
+            let mut c_slots: Vec<&mut f64> = hoch.iter_mut().collect();
+            c_slots.sort_unstable_by_key(|s| (**s).abs().to_bits());
+            super::super::hochberg(&mut c_slots, 2);
+
+            prop_assert_eq!(homm[0].to_bits(), hoch[0].to_bits());
+            prop_assert_eq!(homm[1].to_bits(), hoch[1].to_bits());
+        }
     }
 }

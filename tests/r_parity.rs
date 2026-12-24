@@ -1,15 +1,20 @@
-use padjust::{Error, Method, adjust, adjust_with_n};
+//! Integration tests verifying `padjust`'s public API against R's
+//! `stats::p.adjust`.
 
-fn adjusted(p: &[f64], method: Method) -> Result<Vec<f64>, Error> {
+use std::process::Command;
+
+use padjust::{Method, adjust, adjust_with_n};
+
+fn adjusted(p: &[f64], method: Method) -> Vec<f64> {
     let mut out = p.to_vec();
-    adjust(&mut out, method)?;
-    Ok(out)
+    adjust(&mut out, method).expect("valid p-values");
+    out
 }
 
-fn adjusted_with_n(p: &[f64], method: Method, n: usize) -> Result<Vec<f64>, Error> {
+fn adjusted_with_n(p: &[f64], method: Method, n: usize) -> Vec<f64> {
     let mut out = p.to_vec();
-    adjust_with_n(&mut out, method, n)?;
-    Ok(out)
+    adjust_with_n(&mut out, method, n).expect("valid p-values and n");
+    out
 }
 
 fn assert_approx_eq(got: &[f64], want: &[f64], tol: f64, ctx: &str) {
@@ -103,7 +108,6 @@ fn explicit_n_greater_than_len_matches_r() {
 fn nan_preservation_and_default_n_matches_r() {
     let p = [0.04, f64::NAN, 0.001, 0.2, f64::NAN, 0.01];
 
-    // Default n is non-NaN count (4), NOT slice length (6).
     let default_cases: &[(Method, [f64; 6])] = &[
         (
             Method::Bonferroni,
@@ -141,11 +145,10 @@ fn nan_preservation_and_default_n_matches_r() {
     ];
 
     for &(method, expected) in default_cases {
-        let got = adjusted(&p, method).expect("valid p-values");
+        let got = adjusted(&p, method);
         assert_approx_eq(&got, &expected, 1e-15, method.as_str());
     }
 
-    // Explicit n = 6 with 4 non-NaN values (matches R's p.adjust(p, m, n = 6)).
     let n6_cases: &[(Method, [f64; 6])] = &[
         (
             Method::Bonferroni,
@@ -166,77 +169,190 @@ fn nan_preservation_and_default_n_matches_r() {
     ];
 
     for &(method, expected) in n6_cases {
-        let got = adjusted_with_n(&p, method, 6).expect("n >= non_nan_len");
+        let got = adjusted_with_n(&p, method, 6);
         assert_approx_eq(&got, &expected, 1e-15, method.as_str());
     }
 
-    // Explicit n = 4 equals non_nan_len (< slice len 6) and must succeed.
-    assert!(adjusted_with_n(&p, Method::BH, 4).is_ok());
+    // Explicit n == non_nan_len (< slice len) must succeed.
+    let mut buf = p;
+    assert!(adjust_with_n(&mut buf, Method::BH, 4).is_ok());
 }
 
 #[test]
-fn edge_cases_empty_single_boundary_and_all_nan() {
-    for &method in Method::ALL {
-        assert_eq!(adjusted(&[], method).expect("empty"), Vec::<f64>::new());
-        assert_eq!(
-            adjusted_with_n(&[], method, 0).expect("n=0"),
-            Vec::<f64>::new()
-        );
-        assert_eq!(
-            adjusted_with_n(&[], method, 5).expect("n=5"),
-            Vec::<f64>::new()
-        );
-
-        // Single valid element + boundary values (0.0, -0.0, 1.0).
-        assert_eq!(adjusted(&[0.05], method).expect("single"), vec![0.05]);
-        assert_eq!(adjusted(&[0.0], method).expect("zero"), vec![0.0]);
-        assert_eq!(adjusted(&[-0.0], method).expect("neg zero"), vec![-0.0]);
-        assert_eq!(adjusted(&[1.0], method).expect("one"), vec![1.0]);
-
-        // All-NaN slice: non_nan_len = 0.
-        let all_nan = [f64::NAN, f64::NAN];
-        let got = adjusted(&all_nan, method).expect("all nan");
-        assert_eq!(got.len(), 2);
-        assert!(got.iter().all(|x| x.is_nan()));
-        let got_n = adjusted_with_n(&all_nan, method, 5).expect("n=5 >= 0");
-        assert!(got_n.iter().all(|x| x.is_nan()));
-
-        // One non-NaN value + NaNs => default n == 1.
-        let one_valid = [f64::NAN, 0.25, f64::NAN];
-        let got_one = adjusted(&one_valid, method).expect("one valid");
-        assert!(got_one[0].is_nan());
-        assert_eq!(got_one[1].to_bits(), 0.25_f64.to_bits());
-        assert!(got_one[2].is_nan());
+fn convex_curve_matches_r() {
+    let convex = [
+        0.000_976_562_5,
+        0.007_812_5,
+        0.026_367_187_5,
+        0.062_5,
+        0.122_070_312_5,
+        0.210_937_5,
+        0.334_960_937_5,
+        0.5,
+    ];
+    let convex_cases: &[(Method, [f64; 8])] = &[
+        (
+            Method::Bonferroni,
+            [
+                0.007_812_5,
+                0.062_5,
+                0.210_937_5,
+                0.5,
+                0.976_562_5,
+                1.0,
+                1.0,
+                1.0,
+            ],
+        ),
+        (
+            Method::Holm,
+            [
+                0.007_812_5,
+                0.054_687_5,
+                0.158_203_125,
+                0.312_5,
+                0.488_281_25,
+                0.632_812_5,
+                0.669_921_875,
+                0.669_921_875,
+            ],
+        ),
+        (
+            Method::Hochberg,
+            [
+                0.007_812_5,
+                0.054_687_5,
+                0.158_203_125,
+                0.312_5,
+                0.488_281_25,
+                0.5,
+                0.5,
+                0.5,
+            ],
+        ),
+        (
+            Method::Hommel,
+            [
+                0.007_812_5,
+                0.054_687_5,
+                0.158_203_125,
+                0.305_175_781_25,
+                0.421_875,
+                0.5,
+                0.5,
+                0.5,
+            ],
+        ),
+        (
+            Method::BH,
+            [
+                0.007_812_5,
+                0.031_25,
+                0.070_312_5,
+                0.125,
+                0.195_312_5,
+                0.281_25,
+                0.382_812_5,
+                0.5,
+            ],
+        ),
+        (
+            Method::BY,
+            [
+                0.021_233_258_928_571_43,
+                0.084_933_035_714_285_72,
+                0.191_099_330_357_142_85,
+                0.339_732_142_857_142_87,
+                0.530_831_473_214_285_7,
+                0.764_397_321_428_571_4,
+                1.0,
+                1.0,
+            ],
+        ),
+    ];
+    for &(method, expected) in convex_cases {
+        let got = adjusted(&convex, method);
+        assert_approx_eq(&got, &expected, 1e-15, method.as_str());
     }
 }
 
 #[test]
-fn hommel_n_equals_two_matches_hochberg() {
+fn concave_curve_matches_r() {
+    let concave: Vec<f64> = (1..=8).map(|k| (f64::from(k) / 8.0).sqrt() * 0.5).collect();
     assert_approx_eq(
-        &adjusted(&[0.02, 0.04], Method::Hommel).expect("valid"),
-        &adjusted(&[0.02, 0.04], Method::Hochberg).expect("valid"),
+        &adjusted(&concave, Method::Hommel),
+        &[0.5; 8],
         1e-15,
-        "hommel n=2",
+        "concave hommel",
     );
     assert_approx_eq(
-        &adjusted_with_n(&[0.02], Method::Hommel, 2).expect("n=2"),
-        &adjusted_with_n(&[0.02], Method::Hochberg, 2).expect("n=2"),
+        &adjusted(&concave, Method::Holm),
+        &[1.0; 8],
         1e-15,
-        "hommel lp=1 n=2",
+        "concave holm",
     );
 }
 
 #[test]
-fn hommel_huge_n_with_small_slice_does_not_oom() {
-    // n = 1_000_000_000 with lp = 2 must run in O(lp) time and space.
-    let mut p = [1e-12, 1e-10];
-    adjust_with_n(&mut p, Method::Hommel, 1_000_000_000).expect("n >= 2");
-    assert_approx_eq(&p, &[1e-3, 0.099_999_999_9], 1e-12, "hommel huge n");
+fn ties_and_small_lp_match_r() {
+    let ties = [0.0, 0.0, 0.02, 0.02, 0.02, 0.5, 1.0, 1.0];
+    let ties_cases: &[(Method, [f64; 8])] = &[
+        (Method::Bonferroni, [0.0, 0.0, 0.2, 0.2, 0.2, 1.0, 1.0, 1.0]),
+        (Method::Holm, [0.0, 0.0, 0.16, 0.16, 0.16, 1.0, 1.0, 1.0]),
+        (
+            Method::Hochberg,
+            [0.0, 0.0, 0.12, 0.12, 0.12, 1.0, 1.0, 1.0],
+        ),
+        (Method::Hommel, [0.0, 0.0, 0.12, 0.12, 0.12, 1.0, 1.0, 1.0]),
+        (
+            Method::BH,
+            [
+                0.0,
+                0.0,
+                0.04,
+                0.04,
+                0.04,
+                0.833_333_333_333_333_4,
+                1.0,
+                1.0,
+            ],
+        ),
+        (
+            Method::BY,
+            [
+                0.0,
+                0.0,
+                0.117_158_730_158_730_16,
+                0.117_158_730_158_730_16,
+                0.117_158_730_158_730_16,
+                1.0,
+                1.0,
+                1.0,
+            ],
+        ),
+    ];
+    for &(method, expected) in ties_cases {
+        let got = adjusted_with_n(&ties, method, 10);
+        assert_approx_eq(&got, &expected, 1e-15, method.as_str());
+    }
+
+    // lp = 1, n = 5
+    for &(method, want) in &[
+        (Method::Bonferroni, 0.75),
+        (Method::Holm, 0.75),
+        (Method::Hochberg, 0.75),
+        (Method::Hommel, 0.75),
+        (Method::BH, 0.75),
+        (Method::BY, 1.0),
+        (Method::None, 0.15),
+    ] {
+        let got = adjusted_with_n(&[0.15], method, 5);
+        assert_approx_eq(&got, &[want], 1e-15, method.as_str());
+    }
 }
 
 #[test]
 fn hommel_subnormals_and_by_harmonic_match_r_bit_exact() {
-    // Subnormal p-values where dividing before multiplying would underflow.
     let sub_hard = [
         f64::from_bits(1),
         f64::from_bits(1),
@@ -249,13 +365,12 @@ fn hommel_subnormals_and_by_harmonic_match_r_bit_exact() {
         f64::from_bits(3),
         f64::from_bits(3),
     ];
-    let got_hard = adjusted(&sub_hard, Method::Hommel).expect("valid");
-    for (i, (&g, &w)) in got_hard.iter().zip(want_hard.iter()).enumerate() {
-        assert_eq!(
-            g.to_bits(),
-            w.to_bits(),
-            "subnormal_hard[{i}]: {g:?} != {w:?}"
-        );
+    for (i, (&g, &w)) in adjusted(&sub_hard, Method::Hommel)
+        .iter()
+        .zip(want_hard.iter())
+        .enumerate()
+    {
+        assert_eq!(g.to_bits(), w.to_bits(), "subnormal_hard[{i}]");
     }
 
     let sub_mix = [
@@ -272,179 +387,103 @@ fn hommel_subnormals_and_by_harmonic_match_r_bit_exact() {
         f64::from_bits(16),
         f64::from_bits(24),
     ];
-    let got_mix = adjusted_with_n(&sub_mix, Method::Hommel, 8).expect("n >= 5");
-    for (i, (&g, &w)) in got_mix.iter().zip(want_mix.iter()).enumerate() {
-        assert_eq!(
-            g.to_bits(),
-            w.to_bits(),
-            "subnormal_mix[{i}]: {g:?} != {w:?}"
-        );
+    for (i, (&g, &w)) in adjusted_with_n(&sub_mix, Method::Hommel, 8)
+        .iter()
+        .zip(want_mix.iter())
+        .enumerate()
+    {
+        assert_eq!(g.to_bits(), w.to_bits(), "subnormal_mix[{i}]");
     }
 
-    // Large-n BY harmonic sum matches R's extended-precision sum(1L/(1L:1000)).
-    let got_by = adjusted_with_n(&[1e-5, 1e-4, 1e-3], Method::BY, 1000).expect("n >= 3");
+    let got_by = adjusted_with_n(&[1e-5, 1e-4, 1e-3], Method::BY, 1000);
     let want_by: [f64; 3] = [0.074_854_708_605_503_46, 0.374_273_543_027_517_25, 1.0];
     for (i, (&g, &w)) in got_by.iter().zip(want_by.iter()).enumerate() {
-        assert_eq!(g.to_bits(), w.to_bits(), "by_n1000[{i}]: {g:?} != {w:?}");
+        assert_eq!(g.to_bits(), w.to_bits(), "by_n1000[{i}]");
     }
 }
 
-#[test]
-fn invalid_p_values_are_rejected_without_mutation() {
-    let invalid_values = [
-        -1e-16,
-        -0.5,
-        1.0 + f64::EPSILON,
-        1.5,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-    ];
-
-    for &bad in &invalid_values {
-        for &method in Method::ALL {
-            // Even single-element slices and Method::None must reject invalid p-values.
-            let mut single = [bad];
-            let err = adjust(&mut single, method).expect_err("out-of-range p-value");
-            assert_eq!(
-                err,
-                Error::InvalidPValue {
-                    index: 0,
-                    value: bad
-                }
-            );
-            assert_eq!(single[0].to_bits(), bad.to_bits());
-
-            // Multi-element slice with NaN must report the exact index and remain untouched.
-            let mut buf = [0.01, f64::NAN, bad, 0.2];
-            let err2 = adjust(&mut buf, method).expect_err("out-of-range p-value");
-            assert_eq!(
-                err2,
-                Error::InvalidPValue {
-                    index: 2,
-                    value: bad
-                }
-            );
-            assert_eq!(buf[0].to_bits(), 0.01_f64.to_bits());
-            assert!(buf[1].is_nan());
-            assert_eq!(buf[2].to_bits(), bad.to_bits());
-            assert_eq!(buf[3].to_bits(), 0.2_f64.to_bits());
-        }
+fn parse_r_float(s: &str) -> f64 {
+    match s.trim() {
+        "NA" | "NaN" => f64::NAN,
+        other => other
+            .parse::<f64>()
+            .unwrap_or_else(|e| panic!("unexpected R float {other:?}: {e}")),
     }
-
-    let err = adjust(&mut [0.1, 1.5], Method::BH).expect_err("p > 1");
-    assert_eq!(
-        err.to_string(),
-        "p-value at index 1 (1.5) must be in [0.0, 1.0]"
-    );
-    let _: &dyn core::error::Error = &err;
 }
 
+/// Live differential test against a locally installed `Rscript` (`stats::p.adjust`).
+///
+/// Ignored by default so `cargo test` has no external runtime dependency.
+/// Run explicitly with: `cargo test --test r_parity -- --ignored`
 #[test]
-fn invalid_count_error_leaves_slice_unmodified() {
-    let mut buf = [0.01, f64::NAN, 0.04, 0.2];
-    // 3 non-NaN values; n = 2 is invalid.
-    let err: Error = adjust_with_n(&mut buf, Method::Bonferroni, 2).expect_err("n < non_nan_len");
-    assert_eq!(err, Error::InvalidCount { n: 2, min_n: 3 });
-    assert_eq!(
-        err.to_string(),
-        "comparison count (2) must be at least the number of non-NaN p-values (3)"
-    );
-    let _: &dyn core::error::Error = &err;
-
-    assert_eq!(buf[0].to_bits(), 0.01_f64.to_bits());
-    assert!(buf[1].is_nan());
-    assert_eq!(buf[2].to_bits(), 0.04_f64.to_bits());
-    assert_eq!(buf[3].to_bits(), 0.2_f64.to_bits());
+#[ignore = "requires local Rscript installation"]
+fn live_differential_parity_with_r() {
+    let script = r#"
+set.seed(2026)
+cases <- list(
+  list(name="uniform_50", p=runif(50), n=50),
+  list(name="uniform_50_padded", p=runif(50), n=120),
+  list(name="beta_200", p=rbeta(200, 0.2, 5), n=200),
+  list(name="nan_mix_250", p=ifelse(runif(250) < 0.15, NA, rbeta(250, 0.3, 3)), n=300),
+  list(name="ties_100", p=sample(c(0, 0.001, 0.01, 0.05, 0.5, 1), 100, replace=TRUE), n=100),
+  list(name="subnormals", p=c(5e-324, 5e-324, 1e-323, 1.5e-323, 2e-323, 3e-323), n=10),
+  list(name="large_1000", p=rbeta(1000, 0.4, 4), n=1000)
+)
+methods <- c("bonferroni", "holm", "hochberg", "hommel", "BH", "BY", "none")
+fmt <- function(x) paste(sprintf("%.17g", x), collapse=",")
+for (c in cases) {
+  for (m in methods) {
+    res <- p.adjust(c$p, method=m, n=c$n)
+    cat(sprintf("CASE|%s|%s|%d|%s|%s\n", c$name, m, c$n, fmt(c$p), fmt(res)))
+  }
 }
+"#;
 
-#[test]
-fn iterator_over_struct_fields_adjusts_in_place() {
-    struct Gene {
-        p: f64,
-    }
-
-    let mut genes = [
-        Gene { p: 0.04 },
-        Gene { p: f64::NAN },
-        Gene { p: 0.001 },
-        Gene { p: 0.2 },
-        Gene { p: 0.01 },
-    ];
-    adjust(genes.iter_mut().map(|g| &mut g.p), Method::BH).expect("valid");
-    let got: Vec<f64> = genes.iter().map(|g| g.p).collect();
-    assert_approx_eq(
-        &got,
-        &[0.053_333_333_333_333_33, f64::NAN, 0.004, 0.2, 0.02],
-        1e-15,
-        "struct field iterator",
+    let output = Command::new("Rscript")
+        .args(["-e", script])
+        .output()
+        .expect("failed to execute Rscript");
+    assert!(
+        output.status.success(),
+        "Rscript failed: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
 
-    // Invalid value mid-iterator leaves earlier fields untouched.
-    let mut bad_genes = [Gene { p: 0.01 }, Gene { p: 1.5 }, Gene { p: 0.04 }];
-    let err = adjust(bad_genes.iter_mut().map(|g| &mut g.p), Method::Bonferroni)
-        .expect_err("invalid p-value");
-    assert_eq!(
-        err,
-        Error::InvalidPValue {
-            index: 1,
-            value: 1.5
-        }
-    );
-    assert_eq!(bad_genes[0].p.to_bits(), 0.01_f64.to_bits());
-    assert_eq!(bad_genes[1].p.to_bits(), 1.5_f64.to_bits());
-    assert_eq!(bad_genes[2].p.to_bits(), 0.04_f64.to_bits());
-}
+    let stdout = String::from_utf8(output.stdout).expect("Rscript stdout is valid UTF-8");
+    let mut checked_cases = 0_usize;
 
-#[test]
-fn method_display_from_str_aliases_and_all() {
-    assert_eq!(Method::BH, Method::BenjaminiHochberg);
-    assert_eq!(Method::FDR, Method::BenjaminiHochberg);
-    assert_eq!(Method::BY, Method::BenjaminiYekutieli);
+    for line in stdout.lines() {
+        let Some(rest) = line.strip_prefix("CASE|") else {
+            continue;
+        };
+        let parts: Vec<&str> = rest.split('|').collect();
+        assert_eq!(parts.len(), 5, "malformed R output line: {line:?}");
+        let name = parts[0];
+        let method: Method = parts[1].parse().expect("valid R method");
+        let n: usize = parts[2].parse().expect("valid n");
+        let mut input: Vec<f64> = parts[3].split(',').map(parse_r_float).collect();
+        let expected: Vec<f64> = parts[4].split(',').map(parse_r_float).collect();
 
-    assert_eq!(Method::ALL.len(), 7);
-    for &method in Method::ALL {
-        let s = method.to_string();
-        assert_eq!(s, method.as_str());
-        assert_eq!(s.parse::<Method>(), Ok(method));
-    }
+        adjust_with_n(&mut input, method, n).expect("valid R input");
+        assert_eq!(input.len(), expected.len(), "{name}/{method}");
 
-    let parse_cases: &[(&str, Method)] = &[
-        ("holm", Method::Holm),
-        ("HOLM", Method::Holm),
-        ("hochberg", Method::Hochberg),
-        ("Hochberg", Method::Hochberg),
-        ("hommel", Method::Hommel),
-        ("bonferroni", Method::Bonferroni),
-        ("BH", Method::BenjaminiHochberg),
-        ("bh", Method::BenjaminiHochberg),
-        ("fdr", Method::BenjaminiHochberg),
-        ("FDR", Method::BenjaminiHochberg),
-        ("benjamini-hochberg", Method::BenjaminiHochberg),
-        ("Benjamini_Hochberg", Method::BenjaminiHochberg),
-        ("BY", Method::BenjaminiYekutieli),
-        ("by", Method::BenjaminiYekutieli),
-        ("benjamini-yekutieli", Method::BenjaminiYekutieli),
-        ("Benjamini_Yekutieli", Method::BenjaminiYekutieli),
-        ("none", Method::None),
-        ("NONE", Method::None),
-    ];
-
-    for &(input, expected) in parse_cases {
-        assert_eq!(input.parse::<Method>(), Ok(expected), "input {input:?}");
-    }
-
-    for bad in ["", " ", " BH ", "sidak", "storey", "unknown"] {
-        let err: Error = bad.parse::<Method>().expect_err("should fail");
-        assert_eq!(
-            err,
-            Error::ParseMethod {
-                input: bad.to_owned()
+        for (i, (&got, &want)) in input.iter().zip(expected.iter()).enumerate() {
+            if want.is_nan() {
+                assert!(
+                    got.is_nan(),
+                    "{name}/{method}[{i}]: expected NaN, got {got}"
+                );
+            } else {
+                let diff = (got - want).abs();
+                let tol = 1e-14_f64.max(want.abs() * 1e-14);
+                assert!(
+                    diff <= tol,
+                    "{name}/{method}[{i}]: got {got:.17e}, want {want:.17e}, diff {diff:.3e}"
+                );
             }
-        );
-        assert_eq!(
-            err.to_string(),
-            format!("unknown p-value adjustment method: {bad:?}")
-        );
-        let _: &dyn core::error::Error = &err;
+        }
+        checked_cases += 1;
     }
+
+    assert_eq!(checked_cases, 7 * 7, "expected 7 cases x 7 methods");
 }

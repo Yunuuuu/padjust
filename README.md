@@ -31,9 +31,9 @@ let mut p = [0.001, 0.01, 0.04, 0.2];
 adjust(&mut p, Method::BH).unwrap(); // or: Method::BH.adjust(&mut p)
 
 // Adjust struct fields directly in place via an iterator
-struct Row { p: f64 }
-let mut rows = [Row { p: 0.01 }, Row { p: 0.04 }];
-adjust(rows.iter_mut().map(|r| &mut r.p), Method::BH).unwrap();
+struct PValue { p: f64 }
+let mut values = [PValue { p: 0.01 }, PValue { p: 0.04 }];
+adjust(values.iter_mut().map(|v| &mut v.p), Method::BH).unwrap();
 
 // Explicit total number of comparisons `n` (>= count of non-NaN values)
 let mut subset = [0.01, 0.05];
