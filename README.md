@@ -24,6 +24,10 @@ Multiple-testing p-value adjustment in Rust.
 | `Method::TwoStageBKY(Alpha)` | —                           | `"tsbky"`        | FDR      | $O(n \log n)$ | `no_std`        |
 | `Method::None`               | —                           | `"none"`         | —        | $O(n)$        | `no_std`        |
 
+`Method::QValue` uses `Method::BH` when the estimated `pi0` is nonpositive.
+`Pi0::smoother()` also uses BH if no p-value reaches the last grid point, `0.95`.
+When `n` exceeds the non-NaN count, the extra comparisons count as p-values of `1.0` for this estimate.
+
 ## Usage
 
 ```rust

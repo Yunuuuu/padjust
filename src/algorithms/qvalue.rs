@@ -3,15 +3,15 @@ use core::mem;
 
 use crate::{Error, Float};
 
+use super::benjamini_hochberg::benjamini_hochberg_impl;
 use super::{apply_sorted_iter, min_non_nan};
 
 /// Validated estimator for the proportion of true null hypotheses `pi0` used
 /// by [`Method::QValue`](crate::Method::QValue).
 ///
 /// Constructors validate their arguments up front so every `Pi0` value is
-/// guaranteed valid. When a data-driven estimator yields `pi0 <= 0.0` (for
-/// example when all observed p-values fall below the tuning threshold), it
-/// falls back conservatively to `1.0` (standard Benjamini–Hochberg).
+/// guaranteed valid. If a data-driven estimate is nonpositive, the adjustment
+/// falls back to [`Method::BH`](crate::Method::BH).
 ///
 /// # Examples
 ///
@@ -48,6 +48,9 @@ impl Pi0 {
     /// Natural cubic smoothing spline (`df = 3`) over
     /// `lambda = 0.05, 0.10, ..., 0.95` evaluated at `0.95` (Storey &
     /// Tibshirani, 2003; matches Bioconductor `qvalue` `pi0.method = "smoother"`).
+    ///
+    /// If no p-value reaches `0.95`, the adjustment falls back to [`Method::BH`](crate::Method::BH).
+    /// Implicit p-values of `1.0` count toward this threshold.
     #[inline]
     #[must_use]
     pub const fn smoother() -> Self {
@@ -199,11 +202,10 @@ fn quantile_10_of_19(mut values: [f64; 19]) -> f64 {
     }
 }
 
-/// Estimates `pi0` in `(0.0, 1.0]`, falling back conservatively to `1.0` (BH)
-/// if the raw estimate is `<= 0.0`.
-fn estimate_pi0<T: Float>(sorted: &[&mut T], n: usize, mode: Pi0) -> f64 {
+/// Returns `None` for a BH fallback so a valid `pi0 = 1` keeps qvalue's rounding.
+fn estimate_pi0<T: Float>(sorted: &[&mut T], n: usize, mode: Pi0) -> Option<f64> {
     let raw = match mode.0 {
-        Pi0Kind::Fixed(pi0) => return pi0,
+        Pi0Kind::Fixed(pi0) => return Some(pi0),
         Pi0Kind::Lambda(lambda) => {
             let w = count_at_least(sorted, n, lambda);
             ((w as f64) / (n as f64)) / (1.0 - lambda)
@@ -234,7 +236,10 @@ fn estimate_pi0<T: Float>(sorted: &[&mut T], n: usize, mode: Pi0) -> f64 {
             best_pi0
         }
         Pi0Kind::Smoother => {
-            let (_, pi0_grid) = grid_counts_and_pi0(sorted, n);
+            let (counts, pi0_grid) = grid_counts_and_pi0(sorted, n);
+            if counts[LAMBDA_GRID.len() - 1] == 0 {
+                return None;
+            }
             let mut acc = 0.0_f64;
             for (&w, &p) in SMOOTHER_WEIGHTS.iter().zip(&pi0_grid) {
                 acc += w * p;
@@ -243,7 +248,7 @@ fn estimate_pi0<T: Float>(sorted: &[&mut T], n: usize, mode: Pi0) -> f64 {
         }
     };
 
-    if raw <= 0.0 { 1.0 } else { raw.min(1.0) }
+    (raw > 0.0).then(|| raw.min(1.0))
 }
 
 pub(crate) fn qvalue<'a, T, I>(iter: I, explicit_n: Option<usize>, mode: Pi0) -> Result<(), Error>
@@ -260,7 +265,9 @@ fn qvalue_impl<T: Float>(slots: &mut [&mut T], n: usize, mode: Pi0) {
     if n <= 1 && !matches!(mode.0, Pi0Kind::Fixed(_)) {
         return;
     }
-    let pi0 = estimate_pi0(slots, n, mode);
+    let Some(pi0) = estimate_pi0(slots, n, mode) else {
+        return benjamini_hochberg_impl(slots, n);
+    };
     let nf = n as f64;
 
     let lp = slots.len();
@@ -291,7 +298,7 @@ mod tests {
 
     #[test]
     fn fixed_pi0_and_lambda_match_analytical_values() {
-        // pi0 = 1.0 matches BH exactly.
+        // A fixed pi0 of 1 gives the BH formula up to rounding.
         let p = [0.005, 0.03, 0.035, 0.04];
         let got_one = run_qvalue(&p, 4, Pi0::fixed(1.0).expect("valid"));
         let want_bh = [0.02, 0.04, 0.04, 0.04];
@@ -318,13 +325,10 @@ mod tests {
         assert!((got_lam[2] - (0.5 * (4.0 / 3.0) * 0.04)).abs() <= 1e-15);
         assert!((got_lam[3] - 0.4).abs() <= 1e-15);
 
-        // All p < lambda falls back conservatively to pi0 = 1.0 (BH).
+        // All p < lambda falls back to BH.
         let tiny = [0.001, 0.002, 0.003];
         let got_fb = run_qvalue(&tiny, 3, Pi0::lambda(0.5).expect("valid"));
-        let want_fb = run_qvalue(&tiny, 3, Pi0::fixed(1.0).expect("valid"));
-        for (g, w) in got_fb.iter().zip(want_fb) {
-            assert_eq!(g.to_bits(), w.to_bits());
-        }
+        assert_eq!(got_fb, [0.003; 3]);
 
         // Exact threshold parity with Bioconductor `qvalue::qvalue`:
         // `0.8 * ((0.0625 * 3) / 3) == 0.05` (all 3 significant at <= 0.05).
@@ -353,9 +357,12 @@ mod tests {
         let mut buf_b = p.clone();
         let mut slots_b: Vec<&mut f64> = buf_b.iter_mut().collect();
         slots_b.sort_unstable_by_key(|s| (**s).abs().to_bits());
-        let pi0_boot = estimate_pi0(&slots_b, p.len(), Pi0::bootstrap());
-        let pi0_smooth = estimate_pi0(&slots_b, p.len(), Pi0::smoother());
-        let pi0_half = estimate_pi0(&slots_b, p.len(), Pi0::lambda(0.5).expect("valid"));
+        let pi0_boot =
+            estimate_pi0(&slots_b, p.len(), Pi0::bootstrap()).expect("positive estimate");
+        let pi0_smooth =
+            estimate_pi0(&slots_b, p.len(), Pi0::smoother()).expect("positive estimate");
+        let pi0_half = estimate_pi0(&slots_b, p.len(), Pi0::lambda(0.5).expect("valid"))
+            .expect("positive estimate");
 
         assert!((pi0_boot - 0.6).abs() < 0.05, "pi0_boot={pi0_boot}");
         assert!((pi0_smooth - 0.6).abs() < 0.05, "pi0_smooth={pi0_smooth}");

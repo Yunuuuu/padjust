@@ -1400,6 +1400,79 @@ mod tests {
     }
 
     #[test]
+    fn oversized_iterator_hint_still_reports_the_first_invalid_value() {
+        let mut bad = 2.0_f64;
+        let tail = (1..usize::MAX).map(|_| unreachable!("stop at the invalid value"));
+        let iter = core::iter::once(&mut bad).chain(tail);
+        assert_eq!(iter.size_hint().0, usize::MAX);
+        assert_eq!(
+            Method::BH.adjust_iter(iter),
+            Err(Error::InvalidPValue {
+                index: 0,
+                value: 2.0
+            })
+        );
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn holm_sidak_unit_exponent_preserves_the_input_and_running_max() {
+        let got = adjusted(&[0.001, 0.25], Method::HolmSidak).expect("valid");
+        assert_eq!(got[1].to_bits(), 0.25_f64.to_bits());
+
+        let held = adjusted(&[0.2, 0.25], Method::HolmSidak).expect("valid");
+        assert_eq!(held[1].to_bits(), held[0].to_bits());
+    }
+
+    #[test]
+    fn qvalue_fallback_matches_bh_at_the_rejection_threshold() {
+        let p = [0.05; 3];
+        let bh = adjusted(&p, Method::BH).expect("valid");
+        for mode in [
+            Pi0::lambda(0.5).expect("valid"),
+            Pi0::bootstrap(),
+            Pi0::smoother(),
+        ] {
+            assert_eq!(
+                adjusted(&p, Method::QValue(mode)).expect("valid"),
+                bh,
+                "{mode:?}"
+            );
+        }
+
+        // Successful estimates use qvalue's (p * n) / rank even when pi0 is 1.
+        for mode in [
+            Pi0::fixed(1.0).expect("valid"),
+            Pi0::lambda(0.0).expect("valid"),
+        ] {
+            let got = adjusted(&p, Method::QValue(mode)).expect("valid");
+            assert_eq!(got, [0.050_000_000_000_000_01; 3], "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn smoother_requires_a_value_at_or_above_the_last_grid_point() {
+        let smoother = Method::QValue(Pi0::smoother());
+        assert_eq!(
+            adjusted(&[0.75, 0.75], smoother).expect("valid"),
+            [0.75, 0.75]
+        );
+
+        let mut p = [0.01; 20];
+        p[19] = 0.91;
+        let bh = adjusted(&p, Method::BH).expect("valid");
+        assert_eq!(adjusted(&p, smoother).expect("valid"), bh);
+        let bootstrap = adjusted(&p, Method::QValue(Pi0::bootstrap())).expect("valid");
+        assert!(bootstrap[0] < bh[0]);
+
+        p[19] = 0.95;
+        let boundary = adjusted(&p, smoother).expect("valid");
+        let padded = adjusted_with_n(&p[..19], smoother, 20).expect("valid");
+        assert!(boundary[0] < bh[0]);
+        assert_eq!(padded, boundary[..19]);
+    }
+
+    #[test]
     fn qvalue_parameter_validation_and_single_element_fixed_pi0() {
         for bad_lambda in [-0.1, 1.0, 1.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let err = Pi0::lambda(bad_lambda).expect_err("invalid lambda");
@@ -1432,16 +1505,14 @@ mod tests {
             .expect("valid iter");
         assert_eq!(single[0].to_bits(), single_iter[0].to_bits());
 
-        // Pi0::lambda(0.0) always yields pi0 = 1.0 (identical to BH).
-        let mut q_zero_lam = [0.04_f64, 0.001, 0.2, 0.01, 0.05];
-        let mut bh = q_zero_lam;
-        Method::QValue(Pi0::lambda(0.0).expect("valid"))
-            .adjust(&mut q_zero_lam)
-            .expect("valid");
-        Method::BH.adjust(&mut bh).expect("valid");
-        for (a, b) in q_zero_lam.iter().zip(&bh) {
-            assert_eq!(a.to_bits(), b.to_bits());
-        }
+        // Pi0::lambda(0.0) always yields pi0 = 1.0.
+        let p = [0.04, 0.001, 0.2, 0.01, 0.05];
+        let zero = Method::QValue(Pi0::lambda(0.0).expect("valid"));
+        let one = Method::QValue(Pi0::fixed(1.0).expect("valid"));
+        assert_eq!(
+            adjusted(&p, zero).expect("valid"),
+            adjusted(&p, one).expect("valid")
+        );
     }
 
     #[test]

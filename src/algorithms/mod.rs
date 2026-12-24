@@ -164,8 +164,10 @@ where
     T: Float + 'a,
     I: Iterator<Item = &'a mut T>,
 {
-    let cap = iter.size_hint().0;
-    let mut slots: Vec<&'a mut T> = Vec::with_capacity(cap);
+    let mut slots: Vec<&'a mut T> = Vec::new();
+    // A size hint can exceed Vec's limit even when validation stops at the first item.
+    let _ = slots.try_reserve_exact(iter.size_hint().0);
+    let cap = slots.capacity();
     let mut index = 0_usize;
 
     // Fast path: write directly into pre-allocated capacity without per-element
@@ -199,7 +201,7 @@ where
     // SAFETY: Elements `0..len` were initialized above and `len <= cap <= slots.capacity()`.
     unsafe { slots.set_len(len) };
 
-    // Fallback for iterators yielding more items than `size_hint().0` (e.g. `filter`).
+    // Grow on demand if the hint was too small or the reservation failed.
     for slot in iter {
         let value = *slot;
         if (T::ZERO..=T::ONE).contains(&value) {

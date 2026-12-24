@@ -17,7 +17,8 @@ cases <- list(
   list(name="ties_100", p=sample(c(0, 0.001, 0.01, 0.05, 0.5, 1), 100, replace=TRUE), n=100),
   list(name="subnormals", p=c(5e-324, 5e-324, 1e-323, 1.5e-323, 2e-323, 3e-323), n=10),
   list(name="large_1000", p=rbeta(1000, 0.4, 4), n=1000),
-  list(name="large_mixture_1000", p=c(rbeta(300, 0.2, 5), runif(700)), n=1000)
+  list(name="large_mixture_1000", p=c(rbeta(300, 0.2, 5), runif(700)), n=1000),
+  list(name="smoother_empty_tail", p=c(0.75, 0.75), n=2)
 )
 
 r_sidak <- function(p, n) {
@@ -44,17 +45,16 @@ r_holm_sidak <- function(p, n) {
   out
 }
 
-# Calls Bioconductor `qvalue::qvalue`; pads `n - lp` implicit ones when `n > lp`.
-# Returns NULL when `max(padded) < 0.95` for grid methods (Bioconductor
-# `qvalue::pi0est` omits `nbins` in `tabulate`, producing NAs when max(p) < max(lambda)).
+# Bioconductor's grid estimators fail when no p-value reaches the last lambda.
 r_qvalue <- function(p, n, mode) {
   out <- p
   ok <- !is.na(p)
   lp <- sum(ok)
   if (lp == 0) return(out)
   padded <- c(p[ok], rep(1.0, n - lp))
-  if ((mode == "bootstrap" || mode == "smoother") && max(padded) < 0.95) {
-    return(NULL)
+  if (max(padded) < 0.95) {
+    if (mode == "smoother") return(p.adjust(p, method = "BH", n = n))
+    if (mode == "bootstrap") return(NULL)
   }
   res <- switch(
     mode,
@@ -207,13 +207,13 @@ fn live_differential_parity_with_r() {
         checked_cases += 1;
     }
 
-    // 9 cases x 15 methods minus 6 skipped grid checks (3 cases with max(p) < 0.95).
+    // Four cases have no bootstrap reference because max(p) < 0.95.
     #[cfg(feature = "std")]
-    assert_eq!(checked_cases, 9 * 15 - 6, "unexpected checked case count");
+    assert_eq!(checked_cases, 10 * 15 - 4, "unexpected checked case count");
     #[cfg(not(feature = "std"))]
     assert_eq!(
         checked_cases,
-        9 * 13 - 6,
+        10 * 13 - 4,
         "unexpected no_std checked case count"
     );
 }

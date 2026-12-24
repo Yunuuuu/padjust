@@ -10,7 +10,7 @@ where
     apply_sorted_iter(iter, explicit_n, benjamini_hochberg_impl)
 }
 
-fn benjamini_hochberg_impl<T: Float>(slots: &mut [&mut T], n: usize) {
+pub(super) fn benjamini_hochberg_impl<T: Float>(slots: &mut [&mut T], n: usize) {
     let lp = slots.len();
     let nf = n as f64;
     let mut running_min = 1.0_f64;
