@@ -4,7 +4,7 @@ use core::hash::{Hash, Hasher};
 
 use crate::{Error, Float};
 
-use super::min_non_nan;
+use super::{apply_sorted_iter, min_non_nan};
 
 /// Validated nominal FDR significance level `alpha` in `(0.0, 1.0)` used by
 /// two-stage adaptive FDR procedures ([`Method::TwoStageBH`](crate::Method::TwoStageBH)
@@ -120,7 +120,7 @@ impl Hash for Alpha {
 /// Shared two-stage linear step-up FDR core (Benjamini, Krieger, & Yekutieli,
 /// 2006; matches `statsmodels.stats.multitest.fdrcorrection_twostage` with
 /// `iter = False`).
-fn two_stage_core<T: Float>(slots: &mut [&mut T], n: usize, alpha: Alpha, bky: bool) {
+fn two_stage_impl<T: Float>(slots: &mut [&mut T], n: usize, alpha: Alpha, bky: bool) {
     let a = alpha.get();
     let fact = if bky { 1.0 + a } else { 1.0 };
     let alpha_prime = T::from_f64(a / fact);
@@ -154,12 +154,32 @@ fn two_stage_core<T: Float>(slots: &mut [&mut T], n: usize, alpha: Alpha, bky: b
     }
 }
 
-pub(crate) fn two_stage_bh<T: Float>(slots: &mut [&mut T], n: usize, alpha: Alpha) {
-    two_stage_core(slots, n, alpha, false);
+pub(crate) fn two_stage_bh<'a, T, I>(
+    iter: I,
+    explicit_n: Option<usize>,
+    alpha: Alpha,
+) -> Result<(), Error>
+where
+    T: Float + 'a,
+    I: Iterator<Item = &'a mut T>,
+{
+    apply_sorted_iter(iter, explicit_n, |slots, n| {
+        two_stage_impl(slots, n, alpha, false);
+    })
 }
 
-pub(crate) fn two_stage_bky<T: Float>(slots: &mut [&mut T], n: usize, alpha: Alpha) {
-    two_stage_core(slots, n, alpha, true);
+pub(crate) fn two_stage_bky<'a, T, I>(
+    iter: I,
+    explicit_n: Option<usize>,
+    alpha: Alpha,
+) -> Result<(), Error>
+where
+    T: Float + 'a,
+    I: Iterator<Item = &'a mut T>,
+{
+    apply_sorted_iter(iter, explicit_n, |slots, n| {
+        two_stage_impl(slots, n, alpha, true);
+    })
 }
 
 #[cfg(test)]
@@ -173,11 +193,7 @@ mod tests {
         let mut slots: Vec<&mut f64> = buf.iter_mut().collect();
         slots.sort_unstable_by_key(|s| (**s).abs().to_bits());
         let a = Alpha::new(alpha).expect("valid alpha");
-        if bky {
-            two_stage_bky(&mut slots, n, a);
-        } else {
-            two_stage_bh(&mut slots, n, a);
-        }
+        two_stage_impl(&mut slots, n, a, bky);
         buf
     }
 

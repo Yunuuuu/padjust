@@ -1,8 +1,16 @@
-use crate::Float;
+use crate::{Error, Float};
 
-use super::{max_non_nan, sidak_scale};
+use super::{apply_sorted_iter, max_non_nan, sidak_scale};
 
-pub(crate) fn holm_sidak<T: Float>(slots: &mut [&mut T], n: usize) {
+pub(crate) fn holm_sidak<'a, T, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
+where
+    T: Float + 'a,
+    I: Iterator<Item = &'a mut T>,
+{
+    apply_sorted_iter(iter, explicit_n, holm_sidak_impl)
+}
+
+fn holm_sidak_impl<T: Float>(slots: &mut [&mut T], n: usize) {
     if n <= 1 {
         return;
     }
@@ -24,7 +32,7 @@ mod tests {
     fn run_sorted(sorted_input: &[f64], n: usize) -> Vec<f64> {
         let mut buf = sorted_input.to_vec();
         let mut slots: Vec<&mut f64> = buf.iter_mut().collect();
-        holm_sidak(&mut slots, n);
+        holm_sidak_impl(&mut slots, n);
         buf
     }
 

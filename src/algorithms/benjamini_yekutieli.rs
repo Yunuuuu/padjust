@@ -1,8 +1,16 @@
-use crate::Float;
+use crate::{Error, Float};
 
-use super::min_non_nan;
+use super::{apply_sorted_iter, min_non_nan};
 
-pub(crate) fn benjamini_yekutieli<T: Float>(slots: &mut [&mut T], n: usize) {
+pub(crate) fn benjamini_yekutieli<'a, T, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
+where
+    T: Float + 'a,
+    I: Iterator<Item = &'a mut T>,
+{
+    apply_sorted_iter(iter, explicit_n, benjamini_yekutieli_impl)
+}
+
+fn benjamini_yekutieli_impl<T: Float>(slots: &mut [&mut T], n: usize) {
     // Fast2Sum (valid since `sum >= 1.0 > term` for k >= 2) computes the
     // harmonic number H_n = sum_{k=1..=n} (1 / k) to full scalar precision.
     let mut sum = T::ONE;
@@ -34,7 +42,7 @@ mod tests {
     fn run_sorted(sorted_input: &[f64], n: usize) -> Vec<f64> {
         let mut buf = sorted_input.to_vec();
         let mut slots: Vec<&mut f64> = buf.iter_mut().collect();
-        benjamini_yekutieli(&mut slots, n);
+        benjamini_yekutieli_impl(&mut slots, n);
         buf
     }
 

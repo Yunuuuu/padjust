@@ -1,9 +1,18 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::Float;
+use crate::{Error, Float};
 
-use super::{clamp_one, max_non_nan};
+use super::hochberg::hochberg_impl;
+use super::{apply_sorted_iter, clamp_one, max_non_nan};
+
+pub(crate) fn hommel<'a, T, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
+where
+    T: Float + 'a,
+    I: Iterator<Item = &'a mut T>,
+{
+    apply_sorted_iter(iter, explicit_n, hommel_impl)
+}
 
 /// Exact Hommel adjustment on ascending-sorted slots in `[0.0, 1.0]` (`n >= 2`).
 ///
@@ -11,12 +20,12 @@ use super::{clamp_one, max_non_nan};
 /// `n >= 3` computes `adj_i = max_{j=1..=n} (j * min(p_i, c_j))` in O(lp) time
 /// and space via Meijer, Krebs, & Goeman (2019), handling `n > lp` without
 /// materializing the `n - lp` implicit trailing ones.
-pub(crate) fn hommel<T: Float>(slots: &mut [&mut T], n: usize) {
+fn hommel_impl<T: Float>(slots: &mut [&mut T], n: usize) {
     if n <= 1 {
         return;
     }
     if n == 2 {
-        super::hochberg(slots, n);
+        hochberg_impl(slots, n);
         return;
     }
 
@@ -167,7 +176,7 @@ mod tests {
         let mut out = input.to_vec();
         let mut slots: Vec<&mut f64> = out.iter_mut().collect();
         slots.sort_unstable_by_key(|s| (**s).abs().to_bits());
-        hommel(&mut slots, n);
+        hommel_impl(&mut slots, n);
         out
     }
 
@@ -291,12 +300,12 @@ mod tests {
             let mut homm = [a, b];
             let mut h_slots: Vec<&mut f64> = homm.iter_mut().collect();
             h_slots.sort_unstable_by_key(|s| (**s).abs().to_bits());
-            hommel(&mut h_slots, 2);
+            hommel_impl(&mut h_slots, 2);
 
             let mut hoch = [a, b];
             let mut c_slots: Vec<&mut f64> = hoch.iter_mut().collect();
             c_slots.sort_unstable_by_key(|s| (**s).abs().to_bits());
-            super::super::hochberg(&mut c_slots, 2);
+            hochberg_impl(&mut c_slots, 2);
 
             prop_assert_eq!(homm[0].to_bits(), hoch[0].to_bits());
             prop_assert_eq!(homm[1].to_bits(), hoch[1].to_bits());

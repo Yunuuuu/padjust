@@ -69,7 +69,6 @@ extern crate alloc;
 extern crate std;
 
 use alloc::borrow::ToOwned;
-use alloc::vec::Vec;
 use core::fmt;
 use core::str::FromStr;
 
@@ -175,19 +174,19 @@ impl Method {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Holm => "holm",
-            Self::Hochberg => "hochberg",
-            Self::Hommel => "hommel",
-            Self::Bonferroni => "bonferroni",
             Self::BenjaminiHochberg => "BH",
-            Self::BenjaminiYekutieli => "BY",
+            Self::Bonferroni => "bonferroni",
+            Self::Holm => "holm",
             Self::QValue(_) => "qvalue",
-            Self::TwoStageBH(_) => "tsbh",
-            Self::TwoStageBKY(_) => "tsbky",
+            Self::BenjaminiYekutieli => "BY",
             #[cfg(feature = "std")]
             Self::Sidak => "sidak",
             #[cfg(feature = "std")]
             Self::HolmSidak => "holm-sidak",
+            Self::Hochberg => "hochberg",
+            Self::Hommel => "hommel",
+            Self::TwoStageBKY(_) => "tsbky",
+            Self::TwoStageBH(_) => "tsbh",
             Self::None => "none",
         }
     }
@@ -256,37 +255,12 @@ impl Method {
     #[inline]
     fn dispatch<T: Float>(self, p: &mut [T], explicit_n: Option<usize>) -> Result<(), Error> {
         match self {
-            Self::None => Self::apply_none(p, explicit_n),
-            Self::Bonferroni => self.apply_elementwise(p, explicit_n),
+            Self::Bonferroni => algorithms::bonferroni(p, explicit_n),
             #[cfg(feature = "std")]
-            Self::Sidak => self.apply_elementwise(p, explicit_n),
-            _ => self.apply_iter_by_sorting(p.iter_mut(), explicit_n),
+            Self::Sidak => algorithms::sidak(p, explicit_n),
+            Self::None => algorithms::none(p, explicit_n),
+            other => other.dispatch_iter(p.iter_mut(), explicit_n),
         }
-    }
-
-    fn apply_none<T: Float>(p: &[T], explicit_n: Option<usize>) -> Result<(), Error> {
-        let non_nan_len = validate_slice(p)?;
-        resolve_n(explicit_n, non_nan_len)?;
-        Ok(())
-    }
-
-    fn apply_elementwise<T: Float>(
-        self,
-        p: &mut [T],
-        explicit_n: Option<usize>,
-    ) -> Result<(), Error> {
-        let non_nan_len = validate_slice(p)?;
-        let n = resolve_n(explicit_n, non_nan_len)?;
-        if n <= 1 || non_nan_len == 0 {
-            return Ok(());
-        }
-        match self {
-            Self::Bonferroni => algorithms::bonferroni(p, n, non_nan_len),
-            #[cfg(feature = "std")]
-            Self::Sidak => algorithms::sidak(p, n, non_nan_len),
-            _ => unreachable!(),
-        }
-        Ok(())
     }
 
     /// Adjusts p-values yielded by an iterator in place with `n` defaulting to
@@ -365,80 +339,21 @@ impl Method {
         I: Iterator<Item = &'a mut T>,
     {
         match self {
-            Self::None => Self::apply_iter_none(iter, explicit_n),
-            Self::Bonferroni => self.apply_iter_elementwise(iter, explicit_n),
+            Self::BenjaminiHochberg => algorithms::benjamini_hochberg(iter, explicit_n),
+            Self::Bonferroni => algorithms::bonferroni_iter(iter, explicit_n),
+            Self::Holm => algorithms::holm(iter, explicit_n),
+            Self::QValue(pi0) => algorithms::qvalue(iter, explicit_n, pi0),
+            Self::BenjaminiYekutieli => algorithms::benjamini_yekutieli(iter, explicit_n),
             #[cfg(feature = "std")]
-            Self::Sidak => self.apply_iter_elementwise(iter, explicit_n),
-            _ => self.apply_iter_by_sorting(iter, explicit_n),
-        }
-    }
-
-    fn apply_iter_none<'a, T, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
-    where
-        T: Float + 'a,
-        I: Iterator<Item = &'a mut T>,
-    {
-        let non_nan_len = validate_iter(iter.map(|s| *s))?;
-        resolve_n(explicit_n, non_nan_len)?;
-        Ok(())
-    }
-
-    fn apply_iter_elementwise<'a, T, I>(
-        self,
-        iter: I,
-        explicit_n: Option<usize>,
-    ) -> Result<(), Error>
-    where
-        T: Float + 'a,
-        I: Iterator<Item = &'a mut T>,
-    {
-        let mut slots = collect_iter(iter)?;
-        let non_nan_len = slots.len();
-        let n = resolve_n(explicit_n, non_nan_len)?;
-        if n <= 1 || non_nan_len == 0 {
-            return Ok(());
-        }
-        match self {
-            Self::Bonferroni => algorithms::bonferroni_iter(&mut slots, n),
+            Self::Sidak => algorithms::sidak_iter(iter, explicit_n),
             #[cfg(feature = "std")]
-            Self::Sidak => algorithms::sidak_iter(&mut slots, n),
-            _ => unreachable!(),
+            Self::HolmSidak => algorithms::holm_sidak(iter, explicit_n),
+            Self::Hochberg => algorithms::hochberg(iter, explicit_n),
+            Self::Hommel => algorithms::hommel(iter, explicit_n),
+            Self::TwoStageBKY(alpha) => algorithms::two_stage_bky(iter, explicit_n, alpha),
+            Self::TwoStageBH(alpha) => algorithms::two_stage_bh(iter, explicit_n, alpha),
+            Self::None => algorithms::none_iter(iter, explicit_n),
         }
-        Ok(())
-    }
-
-    fn apply_iter_by_sorting<'a, T, I>(
-        self,
-        iter: I,
-        explicit_n: Option<usize>,
-    ) -> Result<(), Error>
-    where
-        T: Float + 'a,
-        I: Iterator<Item = &'a mut T>,
-    {
-        let mut slots = collect_iter(iter)?;
-        let n = resolve_n(explicit_n, slots.len())?;
-        if slots.is_empty() {
-            return Ok(());
-        }
-        // Validated inputs lie in [0.0, 1.0], so `abs().to_bits()` preserves
-        // numeric order (normalizing -0.0 to +0.0); ties always produce
-        // identical adjusted p-values, making unstable sort exact.
-        slots.sort_unstable_by_key(|s| (**s).abs().to_bits());
-        match self {
-            Self::Holm => algorithms::holm(&mut slots, n),
-            Self::Hochberg => algorithms::hochberg(&mut slots, n),
-            Self::Hommel => algorithms::hommel(&mut slots, n),
-            Self::BenjaminiHochberg => algorithms::benjamini_hochberg(&mut slots, n),
-            Self::BenjaminiYekutieli => algorithms::benjamini_yekutieli(&mut slots, n),
-            Self::QValue(pi0) => algorithms::qvalue(&mut slots, n, pi0),
-            Self::TwoStageBH(alpha) => algorithms::two_stage_bh(&mut slots, n, alpha),
-            Self::TwoStageBKY(alpha) => algorithms::two_stage_bky(&mut slots, n, alpha),
-            #[cfg(feature = "std")]
-            Self::HolmSidak => algorithms::holm_sidak(&mut slots, n),
-            _ => unreachable!(),
-        }
-        Ok(())
     }
 }
 
@@ -466,6 +381,33 @@ impl FromStr for Method {
     ///
     /// Returns [`Error::ParseMethod`] if `s` does not match any supported name.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
+        if s.eq_ignore_ascii_case("bh")
+            || s.eq_ignore_ascii_case("fdr")
+            || s.eq_ignore_ascii_case("fdr_bh")
+            || s.eq_ignore_ascii_case("fdr-bh")
+            || s.eq_ignore_ascii_case("benjamini-hochberg")
+            || s.eq_ignore_ascii_case("benjamini_hochberg")
+        {
+            return Ok(Self::BenjaminiHochberg);
+        } else if s.eq_ignore_ascii_case("bonferroni") {
+            return Ok(Self::Bonferroni);
+        } else if s.eq_ignore_ascii_case("holm") {
+            return Ok(Self::Holm);
+        } else if s.eq_ignore_ascii_case("qvalue")
+            || s.eq_ignore_ascii_case("q-value")
+            || s.eq_ignore_ascii_case("q_value")
+            || s.eq_ignore_ascii_case("storey")
+        {
+            return Ok(Self::QValue(Pi0::default()));
+        } else if s.eq_ignore_ascii_case("by")
+            || s.eq_ignore_ascii_case("fdr_by")
+            || s.eq_ignore_ascii_case("fdr-by")
+            || s.eq_ignore_ascii_case("benjamini-yekutieli")
+            || s.eq_ignore_ascii_case("benjamini_yekutieli")
+        {
+            return Ok(Self::BenjaminiYekutieli);
+        }
+
         #[cfg(feature = "std")]
         if s.eq_ignore_ascii_case("sidak") {
             return Ok(Self::Sidak);
@@ -473,45 +415,13 @@ impl FromStr for Method {
             return Ok(Self::HolmSidak);
         }
 
-        if s.eq_ignore_ascii_case("holm") {
-            Ok(Self::Holm)
-        } else if s.eq_ignore_ascii_case("hochberg")
+        if s.eq_ignore_ascii_case("hochberg")
             || s.eq_ignore_ascii_case("simes-hochberg")
             || s.eq_ignore_ascii_case("simes_hochberg")
         {
             Ok(Self::Hochberg)
         } else if s.eq_ignore_ascii_case("hommel") {
             Ok(Self::Hommel)
-        } else if s.eq_ignore_ascii_case("bonferroni") {
-            Ok(Self::Bonferroni)
-        } else if s.eq_ignore_ascii_case("bh")
-            || s.eq_ignore_ascii_case("fdr")
-            || s.eq_ignore_ascii_case("fdr_bh")
-            || s.eq_ignore_ascii_case("fdr-bh")
-            || s.eq_ignore_ascii_case("benjamini-hochberg")
-            || s.eq_ignore_ascii_case("benjamini_hochberg")
-        {
-            Ok(Self::BenjaminiHochberg)
-        } else if s.eq_ignore_ascii_case("by")
-            || s.eq_ignore_ascii_case("fdr_by")
-            || s.eq_ignore_ascii_case("fdr-by")
-            || s.eq_ignore_ascii_case("benjamini-yekutieli")
-            || s.eq_ignore_ascii_case("benjamini_yekutieli")
-        {
-            Ok(Self::BenjaminiYekutieli)
-        } else if s.eq_ignore_ascii_case("qvalue")
-            || s.eq_ignore_ascii_case("q-value")
-            || s.eq_ignore_ascii_case("q_value")
-            || s.eq_ignore_ascii_case("storey")
-        {
-            Ok(Self::QValue(Pi0::default()))
-        } else if s.eq_ignore_ascii_case("tsbh")
-            || s.eq_ignore_ascii_case("fdr_tsbh")
-            || s.eq_ignore_ascii_case("fdr-tsbh")
-            || s.eq_ignore_ascii_case("two-stage-bh")
-            || s.eq_ignore_ascii_case("two_stage_bh")
-        {
-            Ok(Self::TwoStageBH(Alpha::default()))
         } else if s.eq_ignore_ascii_case("tsbky")
             || s.eq_ignore_ascii_case("fdr_tsbky")
             || s.eq_ignore_ascii_case("fdr-tsbky")
@@ -520,6 +430,13 @@ impl FromStr for Method {
             || s.eq_ignore_ascii_case("two_stage_bky")
         {
             Ok(Self::TwoStageBKY(Alpha::default()))
+        } else if s.eq_ignore_ascii_case("tsbh")
+            || s.eq_ignore_ascii_case("fdr_tsbh")
+            || s.eq_ignore_ascii_case("fdr-tsbh")
+            || s.eq_ignore_ascii_case("two-stage-bh")
+            || s.eq_ignore_ascii_case("two_stage_bh")
+        {
+            Ok(Self::TwoStageBH(Alpha::default()))
         } else if s.eq_ignore_ascii_case("none") {
             Ok(Self::None)
         } else {
@@ -530,139 +447,12 @@ impl FromStr for Method {
     }
 }
 
-#[inline]
-fn resolve_n(explicit_n: Option<usize>, non_nan_len: usize) -> Result<usize, Error> {
-    match explicit_n {
-        Some(n) if n < non_nan_len => Err(Error::InvalidCount {
-            n,
-            min_n: non_nan_len,
-        }),
-        Some(n) => Ok(n),
-        None => Ok(non_nan_len),
-    }
-}
-
-fn validate_slice<T: Float>(p: &[T]) -> Result<usize, Error> {
-    // Fixed chunk size keeps the inner loop branchless (no early return) so
-    // LLVM can auto-vectorize validation and non-NaN counting.
-    const CHUNK: usize = 64;
-
-    let mut non_nan_len = 0_usize;
-    let chunks = p.chunks_exact(CHUNK);
-    let remainder = chunks.remainder();
-
-    for (chunk_idx, chunk) in chunks.enumerate() {
-        let mut chunk_non_nan = 0_usize;
-        let mut has_invalid = false;
-        for &value in chunk {
-            // Ordered comparisons return false for NaN, so `< 0.0` or `> 1.0`
-            // flags exactly non-NaN out-of-range values (including ±inf).
-            has_invalid |= value < T::ZERO;
-            has_invalid |= value > T::ONE;
-            chunk_non_nan += usize::from(!value.is_nan());
-        }
-        if has_invalid {
-            // Cold path: rescan the failing chunk to report the first bad index.
-            let base = chunk_idx * CHUNK;
-            for (offset, &value) in chunk.iter().enumerate() {
-                if value < T::ZERO || value > T::ONE {
-                    return Err(Error::InvalidPValue {
-                        index: base + offset,
-                        value: value.into(),
-                    });
-                }
-            }
-            unreachable!();
-        }
-        non_nan_len += chunk_non_nan;
-    }
-
-    let base = p.len() - remainder.len();
-    for (offset, &value) in remainder.iter().enumerate() {
-        if (T::ZERO..=T::ONE).contains(&value) {
-            non_nan_len += 1;
-        } else if !value.is_nan() {
-            return Err(Error::InvalidPValue {
-                index: base + offset,
-                value: value.into(),
-            });
-        }
-    }
-    Ok(non_nan_len)
-}
-
-fn validate_iter<T: Float, I: Iterator<Item = T>>(iter: I) -> Result<usize, Error> {
-    let mut non_nan_len = 0_usize;
-    for (index, value) in iter.enumerate() {
-        if (T::ZERO..=T::ONE).contains(&value) {
-            non_nan_len += 1;
-        } else if !value.is_nan() {
-            return Err(Error::InvalidPValue {
-                index,
-                value: value.into(),
-            });
-        }
-    }
-    Ok(non_nan_len)
-}
-
-fn collect_iter<'a, T, I>(mut iter: I) -> Result<Vec<&'a mut T>, Error>
-where
-    T: Float + 'a,
-    I: Iterator<Item = &'a mut T>,
-{
-    let cap = iter.size_hint().0;
-    let mut slots: Vec<&'a mut T> = Vec::with_capacity(cap);
-    let mut index = 0_usize;
-
-    // Fast path: write directly into pre-allocated capacity without per-element
-    // growth checks (handles slices, Vecs, arrays, and ExactSizeIterators).
-    let mut len = 0_usize;
-    let ptr = slots.as_mut_ptr();
-    while len < cap {
-        let Some(slot) = iter.next() else {
-            break;
-        };
-        let value = *slot;
-        if (T::ZERO..=T::ONE).contains(&value) {
-            // SAFETY: `len < cap <= slots.capacity()`, so `ptr.add(len)` is
-            // in-bounds and properly aligned for `&mut T`. `&mut T` has no drop
-            // glue, so returning early on error or panic before `set_len`
-            // cannot leak resources.
-            unsafe { ptr.add(len).write(slot) };
-            len += 1;
-        } else if !value.is_nan() {
-            return Err(Error::InvalidPValue {
-                index,
-                value: value.into(),
-            });
-        }
-        index += 1;
-    }
-    // SAFETY: Elements `0..len` were initialized above and `len <= cap <= slots.capacity()`.
-    unsafe { slots.set_len(len) };
-
-    // Fallback for iterators yielding more items than `size_hint().0` (e.g. `filter`).
-    for slot in iter {
-        let value = *slot;
-        if (T::ZERO..=T::ONE).contains(&value) {
-            slots.push(slot);
-        } else if !value.is_nan() {
-            return Err(Error::InvalidPValue {
-                index,
-                value: value.into(),
-            });
-        }
-        index += 1;
-    }
-    Ok(slots)
-}
-
 #[cfg(test)]
 mod tests {
     use alloc::format;
     use alloc::string::ToString;
     use alloc::vec;
+    use alloc::vec::Vec;
     use proptest::prelude::*;
 
     use super::*;

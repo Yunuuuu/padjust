@@ -1,8 +1,16 @@
-use crate::Float;
+use crate::{Error, Float};
 
-use super::{clamp_one, max_non_nan};
+use super::{apply_sorted_iter, clamp_one, max_non_nan};
 
-pub(crate) fn holm<T: Float>(slots: &mut [&mut T], n: usize) {
+pub(crate) fn holm<'a, T, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
+where
+    T: Float + 'a,
+    I: Iterator<Item = &'a mut T>,
+{
+    apply_sorted_iter(iter, explicit_n, holm_impl)
+}
+
+fn holm_impl<T: Float>(slots: &mut [&mut T], n: usize) {
     // Holm (1979): adj_(k) = min(1, max_{r <= k} (n - r + 1) * p_(r))
     let mut running_max = T::ZERO;
     for (step, slot) in slots.iter_mut().enumerate() {
@@ -21,7 +29,7 @@ mod tests {
     fn run_sorted(sorted_input: &[f64], n: usize) -> Vec<f64> {
         let mut buf = sorted_input.to_vec();
         let mut slots: Vec<&mut f64> = buf.iter_mut().collect();
-        holm(&mut slots, n);
+        holm_impl(&mut slots, n);
         buf
     }
 

@@ -3,7 +3,7 @@ use core::mem;
 
 use crate::{Error, Float};
 
-use super::min_non_nan;
+use super::{apply_sorted_iter, min_non_nan};
 
 /// Validated estimator for the proportion of true null hypotheses `pi0` used
 /// by [`Method::QValue`](crate::Method::QValue).
@@ -229,7 +229,17 @@ fn estimate_pi0<T: Float>(sorted: &[&mut T], n: usize, mode: Pi0) -> f64 {
     if raw <= 0.0 { 1.0 } else { raw.min(1.0) }
 }
 
-pub(crate) fn qvalue<T: Float>(slots: &mut [&mut T], n: usize, mode: Pi0) {
+pub(crate) fn qvalue<'a, T, I>(iter: I, explicit_n: Option<usize>, mode: Pi0) -> Result<(), Error>
+where
+    T: Float + 'a,
+    I: Iterator<Item = &'a mut T>,
+{
+    apply_sorted_iter(iter, explicit_n, |slots, n| {
+        qvalue_impl(slots, n, mode);
+    })
+}
+
+fn qvalue_impl<T: Float>(slots: &mut [&mut T], n: usize, mode: Pi0) {
     if n <= 1 && !matches!(mode.0, Pi0Kind::Fixed(_)) {
         return;
     }
@@ -259,7 +269,7 @@ mod tests {
         let mut buf = input.to_vec();
         let mut slots: Vec<&mut f64> = buf.iter_mut().collect();
         slots.sort_unstable_by_key(|s| (**s).abs().to_bits());
-        qvalue(&mut slots, n, mode);
+        qvalue_impl(&mut slots, n, mode);
         buf
     }
 

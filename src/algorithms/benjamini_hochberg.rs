@@ -1,8 +1,16 @@
-use crate::Float;
+use crate::{Error, Float};
 
-use super::min_non_nan;
+use super::{apply_sorted_iter, min_non_nan};
 
-pub(crate) fn benjamini_hochberg<T: Float>(slots: &mut [&mut T], n: usize) {
+pub(crate) fn benjamini_hochberg<'a, T, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
+where
+    T: Float + 'a,
+    I: Iterator<Item = &'a mut T>,
+{
+    apply_sorted_iter(iter, explicit_n, benjamini_hochberg_impl)
+}
+
+fn benjamini_hochberg_impl<T: Float>(slots: &mut [&mut T], n: usize) {
     let lp = slots.len();
     let nf = T::from_usize(n);
     let mut running_min = T::ONE;
@@ -23,7 +31,7 @@ mod tests {
     fn run_sorted(sorted_input: &[f64], n: usize) -> Vec<f64> {
         let mut buf = sorted_input.to_vec();
         let mut slots: Vec<&mut f64> = buf.iter_mut().collect();
-        benjamini_hochberg(&mut slots, n);
+        benjamini_hochberg_impl(&mut slots, n);
         buf
     }
 
