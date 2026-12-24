@@ -39,6 +39,9 @@ impl Pi0 {
     /// Deterministic analytical MSE bootstrap over `lambda = 0.05, 0.10, ..., 0.95`
     /// (Storey, Taylor, & Siegmund, 2004; matches Bioconductor `qvalue`
     /// `pi0.method = "bootstrap"`).
+    ///
+    /// If no p-value reaches `0.95`, the adjustment falls back to [`Method::BH`](crate::Method::BH).
+    /// Implicit p-values of `1.0` count toward this threshold.
     #[inline]
     #[must_use]
     pub const fn bootstrap() -> Self {
@@ -212,6 +215,9 @@ fn estimate_pi0<T: Float>(sorted: &[&mut T], n: usize, mode: Pi0) -> Option<f64>
         }
         Pi0Kind::Bootstrap => {
             let (counts, pi0_grid) = grid_counts_and_pi0(sorted, n);
+            if counts[LAMBDA_GRID.len() - 1] == 0 {
+                return None;
+            }
             let min_pi0 = quantile_10_of_19(pi0_grid);
             let nf = n as f64;
             let nf_sq = nf * nf;
@@ -403,39 +409,40 @@ mod tests {
     }
 
     #[test]
-    fn qvalue_smoother_falls_back_to_bh_when_max_p_below_final_grid_point() {
-        // Bioconductor's smoother rejects inputs whose max p-value is below 0.95; fall back to BH.
+    fn qvalue_grid_estimators_fall_back_to_bh_when_max_p_below_final_grid_point() {
+        // Bioconductor's grid estimators fail when max(p) < 0.95; both fall back to BH.
         let mut p = [0.01_f64; 20];
         p[19] = 0.91;
 
         let mut bh = p;
         super::super::benjamini_hochberg(bh.iter_mut(), None).expect("valid p-values");
 
-        let mut smoother = p;
-        qvalue(smoother.iter_mut(), None, Pi0::smoother()).expect("valid p-values");
-        assert_eq!(smoother.map(f64::to_bits), bh.map(f64::to_bits));
-
-        // Bootstrap still produces a positive estimate (< 1.0) on the same input.
-        let mut bootstrap = p;
-        qvalue(bootstrap.iter_mut(), None, Pi0::bootstrap()).expect("valid p-values");
-        assert!(bootstrap[0] < bh[0]);
+        for mode in [Pi0::smoother(), Pi0::bootstrap()] {
+            let mut got = p;
+            qvalue(got.iter_mut(), None, mode).expect("valid p-values");
+            assert_eq!(got.map(f64::to_bits), bh.map(f64::to_bits), "{mode:?}");
+        }
     }
 
     #[test]
-    fn qvalue_smoother_runs_when_max_p_reaches_0_95_or_is_padded() {
-        let mut at_boundary = [0.01_f64; 20];
-        at_boundary[19] = 0.95;
-        let mut padded = [0.01_f64; 19];
+    fn qvalue_grid_estimators_run_when_max_p_reaches_0_95_or_is_padded() {
+        let mut base = [0.01_f64; 20];
+        base[19] = 0.95;
 
-        let mut bh = at_boundary;
+        let mut bh = base;
         super::super::benjamini_hochberg(bh.iter_mut(), None).expect("valid p-values");
 
-        qvalue(at_boundary.iter_mut(), None, Pi0::smoother()).expect("valid p-values");
-        qvalue(padded.iter_mut(), Some(20), Pi0::smoother()).expect("valid p-values");
+        for mode in [Pi0::smoother(), Pi0::bootstrap()] {
+            let mut at_boundary = base;
+            let mut padded = [0.01_f64; 19];
 
-        assert!(at_boundary[0] < bh[0]);
-        for (g, w) in padded.iter().zip(&at_boundary[..19]) {
-            assert_eq!(g.to_bits(), w.to_bits());
+            qvalue(at_boundary.iter_mut(), None, mode).expect("valid p-values");
+            qvalue(padded.iter_mut(), Some(20), mode).expect("valid p-values");
+
+            assert!(at_boundary[0] < bh[0], "{mode:?}");
+            for (g, w) in padded.iter().zip(&at_boundary[..19]) {
+                assert_eq!(g.to_bits(), w.to_bits(), "{mode:?}");
+            }
         }
     }
 

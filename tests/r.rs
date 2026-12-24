@@ -54,9 +54,8 @@ r_qvalue <- function(p, n, mode) {
   lp <- sum(ok)
   if (lp == 0) return(out)
   padded <- c(p[ok], rep(1.0, n - lp))
-  if (max(padded) < 0.95) {
-    if (mode == "smoother") return(p.adjust(p, method = "BH", n = n))
-    if (mode == "bootstrap") return(NULL)
+  if (max(padded) < 0.95 && mode %in% c("smoother", "bootstrap")) {
+    return(p.adjust(p, method = "BH", n = n))
   }
   res <- switch(
     mode,
@@ -215,13 +214,12 @@ fn live_differential_parity_with_r() {
         checked_cases += 1;
     }
 
-    // Four cases have no bootstrap reference because max(p) < 0.95.
     #[cfg(feature = "std")]
-    assert_eq!(checked_cases, 11 * 15 - 4, "unexpected checked case count");
+    assert_eq!(checked_cases, 11 * 15, "unexpected checked case count");
     #[cfg(not(feature = "std"))]
     assert_eq!(
         checked_cases,
-        11 * 13 - 4,
+        11 * 13,
         "unexpected no_std checked case count"
     );
 }
