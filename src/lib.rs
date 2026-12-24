@@ -544,6 +544,151 @@ mod tests {
     }
 
     #[test]
+    fn unsorted_five_matches_r_all_methods() {
+        let p = [0.04, 0.001, 0.2, 0.01, 0.05];
+
+        let cases: &[(Method, [f64; 5])] = &[
+            (Method::Bonferroni, [0.2, 0.005, 1.0, 0.05, 0.25]),
+            (Method::Holm, [0.12, 0.005, 0.2, 0.04, 0.12]),
+            (Method::Hochberg, [0.1, 0.005, 0.2, 0.04, 0.1]),
+            (Method::Hommel, [0.08, 0.005, 0.2, 0.04, 0.1]),
+            (Method::BH, [0.0625, 0.005, 0.2, 0.025, 0.0625]),
+            (Method::FDR, [0.0625, 0.005, 0.2, 0.025, 0.0625]),
+            (
+                Method::BY,
+                [
+                    0.142_708_333_333_333_33,
+                    0.011_416_666_666_666_667,
+                    0.456_666_666_666_666_67,
+                    0.057_083_333_333_333_33,
+                    0.142_708_333_333_333_33,
+                ],
+            ),
+            (Method::None, p),
+        ];
+
+        for &(method, expected) in cases {
+            let mut buf = p;
+            adjust(&mut buf, method).expect("valid p-values");
+            assert_approx_eq(&buf, &expected, 1e-15, method.as_str());
+
+            let mut via_method = p;
+            method.adjust(&mut via_method).expect("valid p-values");
+            assert_approx_eq(&via_method, &expected, 1e-15, method.as_str());
+        }
+    }
+
+    #[test]
+    fn explicit_n_greater_than_len_matches_r() {
+        let p = [0.04, 0.001, 0.2, 0.01, 0.05];
+        let n = 8;
+
+        let cases: &[(Method, [f64; 5])] = &[
+            (Method::Bonferroni, [0.32, 0.008, 1.0, 0.08, 0.4]),
+            (Method::Holm, [0.24, 0.008, 0.8, 0.07, 0.25]),
+            (Method::Hochberg, [0.24, 0.008, 0.8, 0.07, 0.25]),
+            (Method::Hommel, [0.2, 0.008, 0.8, 0.07, 0.25]),
+            (Method::BH, [0.1, 0.008, 0.32, 0.04, 0.1]),
+            (
+                Method::BY,
+                [
+                    0.271_785_714_285_714_3,
+                    0.021_742_857_142_857_144,
+                    0.869_714_285_714_285_8,
+                    0.108_714_285_714_285_72,
+                    0.271_785_714_285_714_3,
+                ],
+            ),
+            (Method::None, p),
+        ];
+
+        for &(method, expected) in cases {
+            let mut buf = p;
+            adjust_with_n(&mut buf, method, n).expect("n >= p.len()");
+            assert_approx_eq(&buf, &expected, 1e-15, method.as_str());
+
+            let mut via_method = p;
+            method
+                .adjust_with_n(&mut via_method, n)
+                .expect("n >= p.len()");
+            assert_approx_eq(&via_method, &expected, 1e-15, method.as_str());
+        }
+    }
+
+    #[test]
+    fn nan_preservation_and_default_n_matches_r() {
+        let p = [0.04, f64::NAN, 0.001, 0.2, f64::NAN, 0.01];
+
+        let default_cases: &[(Method, [f64; 6])] = &[
+            (
+                Method::Bonferroni,
+                [0.16, f64::NAN, 0.004, 0.8, f64::NAN, 0.04],
+            ),
+            (Method::Holm, [0.08, f64::NAN, 0.004, 0.2, f64::NAN, 0.03]),
+            (
+                Method::Hochberg,
+                [0.08, f64::NAN, 0.004, 0.2, f64::NAN, 0.03],
+            ),
+            (Method::Hommel, [0.08, f64::NAN, 0.004, 0.2, f64::NAN, 0.03]),
+            (
+                Method::BH,
+                [
+                    0.053_333_333_333_333_33,
+                    f64::NAN,
+                    0.004,
+                    0.2,
+                    f64::NAN,
+                    0.02,
+                ],
+            ),
+            (
+                Method::BY,
+                [
+                    0.111_111_111_111_111_13,
+                    f64::NAN,
+                    0.008_333_333_333_333_335,
+                    0.416_666_666_666_666_74,
+                    f64::NAN,
+                    0.041_666_666_666_666_67,
+                ],
+            ),
+            (Method::None, p),
+        ];
+
+        for &(method, expected) in default_cases {
+            let got = adjusted(&p, method).expect("valid p-values");
+            assert_approx_eq(&got, &expected, 1e-15, method.as_str());
+        }
+
+        let n6_cases: &[(Method, [f64; 6])] = &[
+            (
+                Method::Bonferroni,
+                [0.24, f64::NAN, 0.006, 1.0, f64::NAN, 0.06],
+            ),
+            (Method::Holm, [0.16, f64::NAN, 0.006, 0.6, f64::NAN, 0.05]),
+            (
+                Method::Hochberg,
+                [0.16, f64::NAN, 0.006, 0.6, f64::NAN, 0.05],
+            ),
+            (Method::Hommel, [0.16, f64::NAN, 0.006, 0.6, f64::NAN, 0.05]),
+            (Method::BH, [0.08, f64::NAN, 0.006, 0.3, f64::NAN, 0.03]),
+            (
+                Method::BY,
+                [0.196, f64::NAN, 0.014_7, 0.735, f64::NAN, 0.073_5],
+            ),
+            (Method::None, p),
+        ];
+
+        for &(method, expected) in n6_cases {
+            let got = adjusted_with_n(&p, method, 6).expect("n >= non_nan_len");
+            assert_approx_eq(&got, &expected, 1e-15, method.as_str());
+        }
+
+        // Explicit n == non_nan_len (< slice len) must succeed.
+        assert!(adjusted_with_n(&p, Method::BH, 4).is_ok());
+    }
+
+    #[test]
     fn edge_cases_empty_single_boundary_and_all_nan() {
         for &method in Method::ALL {
             assert_eq!(adjusted(&[], method).expect("empty"), Vec::<f64>::new());
