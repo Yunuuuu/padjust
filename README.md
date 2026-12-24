@@ -13,6 +13,7 @@ Multiple-testing p-value adjustment in Rust.
 | `Method::Bonferroni`         | —                           | `"bonferroni"`   | FWER     | $O(n)$        | `no_std`        |
 | `Method::Sidak`              | —                           | `"sidak"`        | FWER     | $O(n)$        | `std` (default) |
 | `Method::Holm`               | —                           | `"holm"`         | FWER     | $O(n \log n)$ | `no_std`        |
+| `Method::HolmSidak`          | —                           | `"holm-sidak"`   | FWER     | $O(n \log n)$ | `std` (default) |
 | `Method::Hochberg`           | —                           | `"hochberg"`     | FWER     | $O(n \log n)$ | `no_std`        |
 | `Method::Hommel`             | —                           | `"hommel"`       | FWER     | $O(n \log n)$ | `no_std`        |
 | `Method::BenjaminiHochberg`  | `Method::BH`, `Method::FDR` | `"BH"` (`"fdr"`) | FDR      | $O(n \log n)$ | `no_std`        |
@@ -54,7 +55,7 @@ assert_eq!(method.to_string(), "BH");
 
 ## `no_std`
 
-`padjust` is `#![no_std]` (requires `alloc`, Rust 1.85+ / Edition 2024). Disable default features to omit `std` (`Method::Sidak` requires `std`):
+`padjust` is `#![no_std]` (requires `alloc`, Rust 1.85+ / Edition 2024). Disable default features to omit `std` (`Method::Sidak` and `Method::HolmSidak` require `std`):
 
 ```toml
 [dependencies]

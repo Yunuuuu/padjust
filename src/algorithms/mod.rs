@@ -3,6 +3,8 @@ mod benjamini_yekutieli;
 mod bonferroni;
 mod hochberg;
 mod holm;
+#[cfg(feature = "std")]
+mod holm_sidak;
 mod hommel;
 #[cfg(feature = "std")]
 mod sidak;
@@ -12,6 +14,8 @@ pub(crate) use benjamini_yekutieli::benjamini_yekutieli;
 pub(crate) use bonferroni::{bonferroni, bonferroni_iter};
 pub(crate) use hochberg::hochberg;
 pub(crate) use holm::holm;
+#[cfg(feature = "std")]
+pub(crate) use holm_sidak::holm_sidak;
 pub(crate) use hommel::hommel;
 #[cfg(feature = "std")]
 pub(crate) use sidak::{sidak, sidak_iter};

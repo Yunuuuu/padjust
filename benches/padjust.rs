@@ -47,6 +47,8 @@ fn bench_padjust(c: &mut Criterion) {
         #[cfg(feature = "std")]
         Method::Sidak,
         Method::Holm,
+        #[cfg(feature = "std")]
+        Method::HolmSidak,
         Method::Hochberg,
         Method::Hommel,
         Method::BH,

@@ -26,6 +26,8 @@
 //!   correction under arbitrary dependence
 //! - `Method::Sidak` *(requires `std`, enabled by default)* — Šidák FWER
 //!   correction
+//! - `Method::HolmSidak` *(requires `std`, enabled by default)* — Holm–Šidák
+//!   step-down FWER correction
 //! - [`Method::None`] — pass-through (no adjustment)
 //!
 //! # Examples
@@ -104,6 +106,12 @@ pub enum Method {
     /// Requires the `std` feature (enabled by default).
     #[cfg(feature = "std")]
     Sidak,
+    /// Holm–Šidák step-down method controlling the FWER under independence or
+    /// non-negative dependence.
+    ///
+    /// Requires the `std` feature (enabled by default).
+    #[cfg(feature = "std")]
+    HolmSidak,
     /// Pass-through; leaves the input p-values unchanged.
     None,
 }
@@ -128,6 +136,8 @@ impl Method {
         Self::BenjaminiYekutieli,
         #[cfg(feature = "std")]
         Self::Sidak,
+        #[cfg(feature = "std")]
+        Self::HolmSidak,
         Self::None,
     ];
 
@@ -154,6 +164,8 @@ impl Method {
             Self::BenjaminiYekutieli => "BY",
             #[cfg(feature = "std")]
             Self::Sidak => "sidak",
+            #[cfg(feature = "std")]
+            Self::HolmSidak => "holm-sidak",
             Self::None => "none",
         }
     }
@@ -223,9 +235,9 @@ impl Method {
     fn dispatch<T: Float>(self, p: &mut [T], explicit_n: Option<usize>) -> Result<(), Error> {
         match self {
             Self::None => Self::apply_none(p, explicit_n),
-            Self::Bonferroni => Self::apply_bonferroni(p, explicit_n),
+            Self::Bonferroni => self.apply_elementwise(p, explicit_n),
             #[cfg(feature = "std")]
-            Self::Sidak => Self::apply_sidak(p, explicit_n),
+            Self::Sidak => self.apply_elementwise(p, explicit_n),
             _ => self.apply_iter_by_sorting(p.iter_mut(), explicit_n),
         }
     }
@@ -236,24 +248,22 @@ impl Method {
         Ok(())
     }
 
-    fn apply_bonferroni<T: Float>(p: &mut [T], explicit_n: Option<usize>) -> Result<(), Error> {
+    fn apply_elementwise<T: Float>(
+        self,
+        p: &mut [T],
+        explicit_n: Option<usize>,
+    ) -> Result<(), Error> {
         let non_nan_len = validate_slice(p)?;
         let n = resolve_n(explicit_n, non_nan_len)?;
         if n <= 1 || non_nan_len == 0 {
             return Ok(());
         }
-        algorithms::bonferroni(p, n, non_nan_len);
-        Ok(())
-    }
-
-    #[cfg(feature = "std")]
-    fn apply_sidak<T: Float>(p: &mut [T], explicit_n: Option<usize>) -> Result<(), Error> {
-        let non_nan_len = validate_slice(p)?;
-        let n = resolve_n(explicit_n, non_nan_len)?;
-        if n <= 1 || non_nan_len == 0 {
-            return Ok(());
+        match self {
+            Self::Bonferroni => algorithms::bonferroni(p, n, non_nan_len),
+            #[cfg(feature = "std")]
+            Self::Sidak => algorithms::sidak(p, n, non_nan_len),
+            _ => unreachable!(),
         }
-        algorithms::sidak(p, n, non_nan_len);
         Ok(())
     }
 
@@ -334,9 +344,9 @@ impl Method {
     {
         match self {
             Self::None => Self::apply_iter_none(iter, explicit_n),
-            Self::Bonferroni => Self::apply_iter_bonferroni(iter, explicit_n),
+            Self::Bonferroni => self.apply_iter_elementwise(iter, explicit_n),
             #[cfg(feature = "std")]
-            Self::Sidak => Self::apply_iter_sidak(iter, explicit_n),
+            Self::Sidak => self.apply_iter_elementwise(iter, explicit_n),
             _ => self.apply_iter_by_sorting(iter, explicit_n),
         }
     }
@@ -351,7 +361,11 @@ impl Method {
         Ok(())
     }
 
-    fn apply_iter_bonferroni<'a, T, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
+    fn apply_iter_elementwise<'a, T, I>(
+        self,
+        iter: I,
+        explicit_n: Option<usize>,
+    ) -> Result<(), Error>
     where
         T: Float + 'a,
         I: Iterator<Item = &'a mut T>,
@@ -362,23 +376,12 @@ impl Method {
         if n <= 1 || non_nan_len == 0 {
             return Ok(());
         }
-        algorithms::bonferroni_iter(&mut slots, n);
-        Ok(())
-    }
-
-    #[cfg(feature = "std")]
-    fn apply_iter_sidak<'a, T, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
-    where
-        T: Float + 'a,
-        I: Iterator<Item = &'a mut T>,
-    {
-        let mut slots = collect_iter(iter)?;
-        let non_nan_len = slots.len();
-        let n = resolve_n(explicit_n, non_nan_len)?;
-        if n <= 1 || non_nan_len == 0 {
-            return Ok(());
+        match self {
+            Self::Bonferroni => algorithms::bonferroni_iter(&mut slots, n),
+            #[cfg(feature = "std")]
+            Self::Sidak => algorithms::sidak_iter(&mut slots, n),
+            _ => unreachable!(),
         }
-        algorithms::sidak_iter(&mut slots, n);
         Ok(())
     }
 
@@ -407,6 +410,8 @@ impl Method {
             Self::Hommel => algorithms::hommel(&mut slots, n),
             Self::BenjaminiHochberg => algorithms::benjamini_hochberg(&mut slots, n),
             Self::BenjaminiYekutieli => algorithms::benjamini_yekutieli(&mut slots, n),
+            #[cfg(feature = "std")]
+            Self::HolmSidak => algorithms::holm_sidak(&mut slots, n),
             _ => unreachable!(),
         }
         Ok(())
@@ -427,9 +432,10 @@ impl FromStr for Method {
     ///
     /// Accepts canonical names (`"holm"`, `"hochberg"`, `"hommel"`,
     /// `"bonferroni"`, `"BH"`, `"BY"`, `"fdr"`, `"none"`, and with the `std`
-    /// feature `"sidak"`) as well as full hyphenated/underscored names
-    /// (`"benjamini-hochberg"`, `"benjamini_hochberg"`,
-    /// `"benjamini-yekutieli"`, `"benjamini_yekutieli"`).
+    /// feature `"sidak"`, `"holm-sidak"`) as well as full
+    /// hyphenated/underscored names (`"benjamini-hochberg"`,
+    /// `"benjamini_hochberg"`, `"benjamini-yekutieli"`,
+    /// `"benjamini_yekutieli"`, `"holm_sidak"`).
     ///
     /// # Errors
     ///
@@ -438,6 +444,8 @@ impl FromStr for Method {
         #[cfg(feature = "std")]
         if s.eq_ignore_ascii_case("sidak") {
             return Ok(Self::Sidak);
+        } else if s.eq_ignore_ascii_case("holm-sidak") || s.eq_ignore_ascii_case("holm_sidak") {
+            return Ok(Self::HolmSidak);
         }
 
         if s.eq_ignore_ascii_case("holm") {
@@ -648,7 +656,7 @@ mod tests {
         assert_eq!(Method::BY, Method::BenjaminiYekutieli);
 
         #[cfg(feature = "std")]
-        assert_eq!(Method::ALL.len(), 8);
+        assert_eq!(Method::ALL.len(), 9);
         #[cfg(not(feature = "std"))]
         assert_eq!(Method::ALL.len(), 7);
         for &method in Method::ALL {
@@ -678,6 +686,10 @@ mod tests {
             ("sidak", Method::Sidak),
             #[cfg(feature = "std")]
             ("SIDAK", Method::Sidak),
+            #[cfg(feature = "std")]
+            ("holm-sidak", Method::HolmSidak),
+            #[cfg(feature = "std")]
+            ("Holm_Sidak", Method::HolmSidak),
             ("none", Method::None),
             ("NONE", Method::None),
         ];
@@ -1157,6 +1169,8 @@ mod tests {
             let by = adjusted_with_n(&p, Method::BY, n).expect("valid");
             #[cfg(feature = "std")]
             let sidak = adjusted_with_n(&p, Method::Sidak, n).expect("valid");
+            #[cfg(feature = "std")]
+            let holm_sidak = adjusted_with_n(&p, Method::HolmSidak, n).expect("valid");
 
             let eps = 1e-13;
             for i in 0..p.len() {
@@ -1166,7 +1180,11 @@ mod tests {
                 prop_assert!(homm[i] + eps >= bh[i], "hommel < bh at {i}");
                 prop_assert!(by[i] + eps >= bh[i], "by < bh at {i}");
                 #[cfg(feature = "std")]
-                prop_assert!(bonf[i] + eps >= sidak[i], "bonf < sidak at {i}");
+                {
+                    prop_assert!(bonf[i] + eps >= sidak[i], "bonf < sidak at {i}");
+                    prop_assert!(sidak[i] + eps >= holm_sidak[i], "sidak < holm_sidak at {i}");
+                    prop_assert!(holm[i] + eps >= holm_sidak[i], "holm < holm_sidak at {i}");
+                }
             }
         }
 
