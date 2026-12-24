@@ -2,7 +2,7 @@ use core::hint::black_box;
 use std::env;
 
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use padjust::{Method, adjust};
+use padjust::Method;
 
 const DEFAULT_SIZES: &[usize] = &[100, 1_000, 10_000, 100_000];
 
@@ -60,7 +60,7 @@ fn bench_padjust(c: &mut Criterion) {
                 b.iter_batched(
                     || p.clone(),
                     |mut buf| {
-                        adjust(black_box(&mut buf), method).expect("valid p-values");
+                        method.adjust(black_box(&mut buf)).expect("valid p-values");
                         buf
                     },
                     BatchSize::SmallInput,

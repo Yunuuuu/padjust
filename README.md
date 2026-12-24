@@ -3,7 +3,7 @@
 Multiple-testing p-value adjustment in Rust.
 
 - **`no_std` compatible**.
-- **Minimal in-place iterator API**: just `adjust` and `adjust_with_n`, accepting any `IntoIterator<Item = &mut T>` for `f32` and `f64` (`&mut [f64]`, `&mut [f32]`, `&mut Vec<f64>`, etc.).
+- **In-place API**: `Method::adjust` / `Method::adjust_with_n` operate on contiguous `&mut [T]` slices (`f32` or `f64`, zero allocation for non-ranking methods); `Method::adjust_iter` / `Method::adjust_iter_with_n` accept any `IntoIterator<Item = &mut T>`.
 - **R parity**: methods shared with R's `stats::p.adjust` match its results and `NaN` handling.
 
 ## Methods
@@ -21,20 +21,24 @@ Multiple-testing p-value adjustment in Rust.
 ## Usage
 
 ```rust
-use padjust::{Method, adjust, adjust_with_n};
+use padjust::Method;
 
 // Adjust in place with `n` defaulting to the number of non-NaN values
 let mut p = [0.001_f64, 0.01, 0.04, 0.2];
-adjust(&mut p, Method::BH).unwrap(); // or: Method::BH.adjust(&mut p)
+Method::BH.adjust(&mut p).unwrap();
 
 // Also works with `f32`
 let mut p32 = [0.01_f32, 0.04];
-adjust(&mut p32, Method::BH).unwrap();
+Method::BH.adjust(&mut p32).unwrap();
 
 // Explicit total number of comparisons `n` (>= count of non-NaN values)
-let mut subset = [0.01, 0.05];
-adjust_with_n(&mut subset, Method::Bonferroni, 10).unwrap(); // or: Method::Bonferroni.adjust_with_n(&mut subset, 10)
+let mut subset = [0.01_f64, 0.05];
+Method::Bonferroni.adjust_with_n(&mut subset, 10).unwrap();
 assert_eq!(subset, [0.1, 0.5]);
+
+// Arbitrary iterators yielding `&mut T`
+let mut strided = [0.01_f64, 0.99, 0.04, 0.99];
+Method::Bonferroni.adjust_iter(strided.iter_mut().step_by(2)).unwrap();
 
 // Parse from R or full method names (case-insensitive)
 let method: Method = "fdr".parse().unwrap();

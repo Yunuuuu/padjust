@@ -7,7 +7,7 @@ mod hommel;
 
 pub(crate) use benjamini_hochberg::benjamini_hochberg;
 pub(crate) use benjamini_yekutieli::benjamini_yekutieli;
-pub(crate) use bonferroni::bonferroni;
+pub(crate) use bonferroni::{bonferroni, bonferroni_iter};
 pub(crate) use hochberg::hochberg;
 pub(crate) use holm::holm;
 pub(crate) use hommel::hommel;

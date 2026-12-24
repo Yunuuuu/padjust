@@ -3,7 +3,7 @@
 
 use std::process::Command;
 
-use padjust::{Method, adjust_with_n};
+use padjust::Method;
 
 fn parse_r_float(s: &str) -> f64 {
     match s.trim() {
@@ -67,7 +67,7 @@ for (c in cases) {
         let mut input: Vec<f64> = parts[3].split(',').map(parse_r_float).collect();
         let expected: Vec<f64> = parts[4].split(',').map(parse_r_float).collect();
 
-        adjust_with_n(&mut input, method, n).expect("valid R input");
+        method.adjust_with_n(&mut input, n).expect("valid R input");
         assert_eq!(input.len(), expected.len(), "{name}/{method}");
 
         for (i, (&got, &want)) in input.iter().zip(expected.iter()).enumerate() {

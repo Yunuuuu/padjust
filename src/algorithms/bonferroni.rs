@@ -2,7 +2,23 @@ use crate::Float;
 
 use super::clamp_one;
 
-pub(crate) fn bonferroni<T: Float>(slots: &mut [&mut T], n: usize) {
+pub(crate) fn bonferroni<T: Float>(p: &mut [T], n: usize, non_nan_len: usize) {
+    // adj_i = min(1, n * p_i)
+    let nf = T::from_usize(n);
+    if non_nan_len == p.len() {
+        for x in p.iter_mut() {
+            *x = clamp_one(nf * *x);
+        }
+    } else {
+        for x in p.iter_mut() {
+            if !x.is_nan() {
+                *x = clamp_one(nf * *x);
+            }
+        }
+    }
+}
+
+pub(crate) fn bonferroni_iter<T: Float>(slots: &mut [&mut T], n: usize) {
     // adj_i = min(1, n * p_i)
     let nf = T::from_usize(n);
     for slot in slots.iter_mut() {
@@ -16,24 +32,37 @@ mod tests {
 
     use super::*;
 
-    fn run(input: &[f64], n: usize) -> Vec<f64> {
+    fn run_iter(input: &[f64], n: usize) -> Vec<f64> {
         let mut buf = input.to_vec();
         let mut slots: Vec<&mut f64> = buf.iter_mut().collect();
-        bonferroni(&mut slots, n);
+        bonferroni_iter(&mut slots, n);
         buf
     }
 
     #[test]
     fn scales_by_n_and_clamps_to_one() {
-        let got = run(&[0.0, 0.01, 0.25, 0.5, 1.0], 4);
+        let got = run_iter(&[0.0, 0.01, 0.25, 0.5, 1.0], 4);
         let want = [0.0, 0.04, 1.0, 1.0, 1.0];
         for (g, w) in got.iter().zip(want) {
             assert!((g - w).abs() <= 1e-15, "got {g}, want {w}");
         }
 
         // n > lp
-        let padded = run(&[0.02, 0.15], 10);
+        let padded = run_iter(&[0.02, 0.15], 10);
         assert!((padded[0] - 0.2).abs() <= 1e-15);
         assert!((padded[1] - 1.0).abs() <= 1e-15);
+
+        // Slice fast-path matches both with and without NaN.
+        let mut no_nan = [0.0, 0.01, 0.25, 0.5, 1.0];
+        bonferroni(&mut no_nan, 4, 5);
+        for (g, w) in no_nan.iter().zip(want) {
+            assert!((g - w).abs() <= 1e-15, "got {g}, want {w}");
+        }
+
+        let mut with_nan = [0.01, f64::NAN, 0.3];
+        bonferroni(&mut with_nan, 4, 2);
+        assert!((with_nan[0] - 0.04).abs() <= 1e-15);
+        assert!(with_nan[1].is_nan());
+        assert!((with_nan[2] - 1.0).abs() <= 1e-15);
     }
 }
