@@ -24,9 +24,9 @@ fn hommel_impl<T: Float>(slots: &mut [&mut T], n: usize) {
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
-        reason = "the reciprocal is an exact positive integer and its square root fits in 32 bits"
+        reason = "the reciprocal is an exact positive integer that fits in u64"
     )]
-    const RADIUS_STEP: usize = ((1.0 / (4.0 * f64::EPSILON)) as u64).isqrt() as usize;
+    const RADIUS_STEP: u64 = ((1.0 / (4.0 * f64::EPSILON)) as u64).isqrt();
 
     if n <= 1 {
         return;
@@ -36,7 +36,8 @@ fn hommel_impl<T: Float>(slots: &mut [&mut T], n: usize) {
         return;
     }
 
-    let radius = (slots.len() - 1) / RADIUS_STEP;
+    // If the step exceeds usize::MAX, no slice can reach the first step.
+    let radius = usize::try_from(RADIUS_STEP).map_or(0, |step| (slots.len() - 1) / step);
     hommel_with_radius(slots, n, radius);
 }
 
