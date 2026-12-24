@@ -17,8 +17,8 @@ On slices, `Bonferroni`, `Sidak`, and `None` need no heap allocation.
 | `Method::BenjaminiHochberg`  | FDR      | $O(n \log n)$   | `no_std`        |
 | `Method::BenjaminiYekutieli` | FDR      | $O(n \log n)$   | `no_std`        |
 | `Method::QValue(Pi0)`        | FDR      | $O(n \log n)$   | `no_std`        |
-| `Method::TwoStageBH(Alpha)`  | FDR      | $O(n \log n)$   | `no_std`        |
-| `Method::TwoStageBKY(Alpha)` | FDR      | $O(n \log n)$   | `no_std`        |
+| `Method::TwoStageBH`         | FDR      | $O(n \log n)$   | `no_std`        |
+| `Method::TwoStageBKY`        | FDR      | $O(n \log n)$   | `no_std`        |
 | `Method::None`               | —        | $O(n)$          | `no_std`        |
 
 ## Usage

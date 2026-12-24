@@ -3,7 +3,7 @@
 
 use std::process::Command;
 
-use padjust::{Alpha, Method, Pi0};
+use padjust::{Method, Pi0};
 
 const R_SCRIPT: &str = r#"
 suppressPackageStartupMessages(library(qvalue))
@@ -68,29 +68,18 @@ r_qvalue <- function(p, n, mode) {
   out
 }
 
-r_twostage <- function(p, n, alpha, bky) {
-  out <- p
+r_twostage <- function(p, n, bky) {
   ok <- !is.na(p)
   lp <- sum(ok)
-  if (lp == 0) return(out)
-  fact <- if (bky) 1 + alpha else 1
-  alpha_prime <- alpha / fact
-  po <- p[ok]
-  o <- order(po)
-  ro <- order(o)
-  ps <- po[o]
-  ecdf <- seq_len(lp) / n
-  rej <- which(ps <= ecdf * alpha_prime)
-  r1 <- if (length(rej) > 0) max(rej) else 0L
-  bh <- pmin(1, rev(cummin(rev(ps / ecdf))))
-  if (r1 > 0 && r1 < n) {
-    bh <- bh * ((n - r1) / n)
-  }
-  if (bky) {
-    bh <- pmin(1, bh * fact)
-  }
-  out[ok] <- bh[ro]
-  out
+  if (lp == 0) return(p)
+  bh <- p.adjust(p[ok], method = "BH", n = n)
+  first <- c(0, sort(bh))
+  adjusted <- vapply(bh, function(b) {
+    min(pmax(first, b * (n - (0:lp)) / n))
+  }, numeric(1))
+  if (bky) adjusted <- pmin(1, adjusted / (1 - adjusted))
+  p[ok] <- adjusted
+  p
 }
 
 padjust_methods <- c("bonferroni", "holm", "hochberg", "hommel", "BH", "BY", "none")
@@ -115,8 +104,8 @@ for (c in cases) {
       "qvalue-smoother" = r_qvalue(c$p, c$n, "smoother"),
       "qvalue-lambda05" = r_qvalue(c$p, c$n, "lambda05"),
       "qvalue-fixed06" = r_qvalue(c$p, c$n, "fixed06"),
-      "tsbh" = r_twostage(c$p, c$n, 0.05, FALSE),
-      "tsbky" = r_twostage(c$p, c$n, 0.05, TRUE)
+      "tsbh" = r_twostage(c$p, c$n, FALSE),
+      "tsbky" = r_twostage(c$p, c$n, TRUE)
     )
     if (!is.null(res)) {
       cat(sprintf("CASE|%s|%s|%d|%s|%s\n", c$name, m, c$n, fmt(c$p), fmt(res)))
@@ -144,8 +133,6 @@ fn parse_test_method(label: &str) -> Method {
         "qvalue-smoother" => Method::QValue(Pi0::smoother()),
         "qvalue-lambda05" => Method::QValue(Pi0::lambda(0.5).expect("valid lambda")),
         "qvalue-fixed06" => Method::QValue(Pi0::fixed(0.6).expect("valid pi0")),
-        "tsbh" => Method::TwoStageBH(Alpha::default()),
-        "tsbky" => Method::TwoStageBKY(Alpha::default()),
         other => other
             .parse::<Method>()
             .unwrap_or_else(|e| panic!("unexpected test method {other:?}: {e}")),

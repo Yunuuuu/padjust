@@ -43,14 +43,6 @@ pub enum Error {
         /// The invalid pi0 proportion supplied.
         value: f64,
     },
-
-    /// An [`Alpha::new`](crate::Alpha::new) significance level fell outside
-    /// `(0.0, 1.0)`.
-    #[error("significance level alpha ({value}) must be in (0.0, 1.0)")]
-    InvalidAlpha {
-        /// The invalid significance level supplied.
-        value: f64,
-    },
 }
 
 #[cfg(test)]
@@ -87,10 +79,6 @@ mod tests {
             (
                 Error::InvalidPi0 { value: 0.0 },
                 "q-value pi0 (0) must be in (0.0, 1.0]",
-            ),
-            (
-                Error::InvalidAlpha { value: 1.0 },
-                "significance level alpha (1) must be in (0.0, 1.0)",
             ),
         ];
 

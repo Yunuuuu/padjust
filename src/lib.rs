@@ -22,7 +22,7 @@
 //! - [`Method::QValue`] — Storey's q-value adaptive FDR correction with
 //!   configurable [`Pi0`] estimation
 //! - [`Method::TwoStageBH`] / [`Method::TwoStageBKY`] — two-stage adaptive FDR
-//!   procedures (Benjamini, Krieger, & Yekutieli, 2006) at nominal [`Alpha`]
+//!   procedures
 //! - `Method::Sidak` *(requires `std`, enabled by default)* — Šidák FWER
 //!   correction
 //! - `Method::HolmSidak` *(requires `std`, enabled by default)* — Holm–Šidák
@@ -71,7 +71,7 @@ mod algorithms;
 mod error;
 mod float;
 
-pub use crate::algorithms::{Alpha, Pi0};
+pub use crate::algorithms::Pi0;
 pub use crate::error::Error;
 pub use crate::float::Float;
 
@@ -102,21 +102,19 @@ pub enum Method {
     /// Storey's q-value adaptive FDR procedure (Storey, 2002; Storey &
     /// Tibshirani, 2003) using the given [`Pi0`] estimator.
     QValue(Pi0),
-    /// Two-stage adaptive Benjamini–Hochberg FDR procedure (Benjamini, Krieger,
-    /// & Yekutieli, 2006; `statsmodels`'s `fdr_tsbh`) at nominal level [`Alpha`].
+    /// Two-stage adaptive Benjamini–Hochberg FDR procedure.
     ///
-    /// Adjusted p-values depend on the chosen [`Alpha`] and are intended for
-    /// rejection decisions (`p_adj <= alpha.get()`) at that level rather than
-    /// reuse across different thresholds.
-    TwoStageBH(Alpha),
-    /// Two-stage sharpened Benjamini–Krieger–Yekutieli FDR procedure
-    /// (Definition 6 of Benjamini, Krieger, & Yekutieli, 2006; `statsmodels`'s
-    /// `fdr_tsbky`) at nominal level [`Alpha`].
+    /// If BH rejects `0 < r < n` hypotheses at level `alpha`, it runs again
+    /// at `alpha * n / (n - r)`. Each adjusted p-value is the smallest
+    /// `alpha` at which the procedure rejects that hypothesis.
+    TwoStageBH,
+    /// Two-stage sharpened FDR procedure (Benjamini, Krieger, & Yekutieli,
+    /// 2006, Definition 6).
     ///
-    /// Adjusted p-values depend on the chosen [`Alpha`] and are intended for
-    /// rejection decisions (`p_adj <= alpha.get()`) at that level rather than
-    /// reuse across different thresholds.
-    TwoStageBKY(Alpha),
+    /// Runs [`Method::TwoStageBH`] at `alpha / (1 + alpha)` and returns the
+    /// smallest rejecting `alpha` for each hypothesis, capped at 1. A value
+    /// of 1 can mean rejection at `alpha = 1` or no rejection at any level.
+    TwoStageBKY,
     /// Šidák correction (`1 - (1 - p)^n`, Šidák, 1967) controlling the FWER
     /// under independence or non-negative dependence.
     ///
@@ -143,8 +141,7 @@ impl Method {
     /// Alias for [`Method::BenjaminiHochberg`] (matches R's `"fdr"`).
     pub const FDR: Self = Self::BenjaminiHochberg;
 
-    /// All supported adjustment methods (with default configuration for
-    /// parameterized methods).
+    /// All supported adjustment methods, with the default [`Pi0`] for [`Method::QValue`].
     pub const ALL: &[Self] = &[
         Self::Holm,
         Self::Hochberg,
@@ -157,15 +154,14 @@ impl Method {
         #[cfg(feature = "std")]
         Self::HolmSidak,
         Self::QValue(Pi0::bootstrap()),
-        Self::TwoStageBH(Alpha::DEFAULT),
-        Self::TwoStageBKY(Alpha::DEFAULT),
+        Self::TwoStageBH,
+        Self::TwoStageBKY,
         Self::None,
     ];
 
     /// Returns the canonical name for this method.
     ///
-    /// Parameterized variants (`QValue`, `TwoStageBH`, `TwoStageBKY`) return
-    /// their method name without encoding their [`Pi0`] or [`Alpha`] parameter.
+    /// The name of [`Method::QValue`] omits its [`Pi0`] parameter.
     ///
     /// # Examples
     ///
@@ -191,8 +187,8 @@ impl Method {
             Self::HolmSidak => "holm-sidak",
             Self::Hochberg => "hochberg",
             Self::Hommel => "hommel",
-            Self::TwoStageBKY(_) => "tsbky",
-            Self::TwoStageBH(_) => "tsbh",
+            Self::TwoStageBKY => "tsbky",
+            Self::TwoStageBH => "tsbh",
             Self::None => "none",
         }
     }
@@ -356,8 +352,8 @@ impl Method {
             Self::HolmSidak => algorithms::holm_sidak(iter, explicit_n),
             Self::Hochberg => algorithms::hochberg(iter, explicit_n),
             Self::Hommel => algorithms::hommel(iter, explicit_n),
-            Self::TwoStageBKY(alpha) => algorithms::two_stage_bky(iter, explicit_n, alpha),
-            Self::TwoStageBH(alpha) => algorithms::two_stage_bh(iter, explicit_n, alpha),
+            Self::TwoStageBKY => algorithms::two_stage::<T, I, true>(iter, explicit_n),
+            Self::TwoStageBH => algorithms::two_stage::<T, I, false>(iter, explicit_n),
             Self::None => algorithms::none_iter(iter, explicit_n),
         }
     }
@@ -384,9 +380,7 @@ impl FromStr for Method {
     /// `"fdr_tsbky"`, `"fdr_twostage"`, `"benjamini-hochberg"`,
     /// `"benjamini-yekutieli"`, `"storey"`, `"q-value"`, `"holm_sidak"`).
     ///
-    /// Parameterized variants are constructed with their default parameters
-    /// ([`Pi0::default`] for `QValue` and [`Alpha::default`] for `TwoStageBH`
-    /// and `TwoStageBKY`).
+    /// Parsing [`Method::QValue`] uses [`Pi0::default`].
     ///
     /// # Errors
     ///
@@ -440,14 +434,14 @@ impl FromStr for Method {
             || s.eq_ignore_ascii_case("two-stage-bky")
             || s.eq_ignore_ascii_case("two_stage_bky")
         {
-            Ok(Self::TwoStageBKY(Alpha::default()))
+            Ok(Self::TwoStageBKY)
         } else if s.eq_ignore_ascii_case("tsbh")
             || s.eq_ignore_ascii_case("fdr_tsbh")
             || s.eq_ignore_ascii_case("fdr-tsbh")
             || s.eq_ignore_ascii_case("two-stage-bh")
             || s.eq_ignore_ascii_case("two_stage_bh")
         {
-            Ok(Self::TwoStageBH(Alpha::default()))
+            Ok(Self::TwoStageBH)
         } else if s.eq_ignore_ascii_case("none") {
             Ok(Self::None)
         } else {
@@ -473,7 +467,6 @@ mod tests {
 
         assert_send_sync_static::<Method>();
         assert_send_sync_static::<Pi0>();
-        assert_send_sync_static::<Alpha>();
         assert_send_sync_static::<Error>();
     }
 
@@ -547,13 +540,13 @@ mod tests {
             ("Q-VALUE", Method::QValue(Pi0::default())),
             ("q_value", Method::QValue(Pi0::default())),
             ("storey", Method::QValue(Pi0::default())),
-            ("tsbh", Method::TwoStageBH(Alpha::default())),
-            ("fdr_tsbh", Method::TwoStageBH(Alpha::default())),
-            ("two-stage-bh", Method::TwoStageBH(Alpha::default())),
-            ("tsbky", Method::TwoStageBKY(Alpha::default())),
-            ("fdr_tsbky", Method::TwoStageBKY(Alpha::default())),
-            ("fdr_twostage", Method::TwoStageBKY(Alpha::default())),
-            ("two-stage-bky", Method::TwoStageBKY(Alpha::default())),
+            ("tsbh", Method::TwoStageBH),
+            ("fdr_tsbh", Method::TwoStageBH),
+            ("two-stage-bh", Method::TwoStageBH),
+            ("tsbky", Method::TwoStageBKY),
+            ("fdr_tsbky", Method::TwoStageBKY),
+            ("fdr_twostage", Method::TwoStageBKY),
+            ("two-stage-bky", Method::TwoStageBKY),
             #[cfg(feature = "std")]
             ("sidak", Method::Sidak),
             #[cfg(feature = "std")]
@@ -666,10 +659,12 @@ mod tests {
             assert!(surrounded_by_nan[0].is_nan());
             assert!(surrounded_by_nan[2].is_nan());
 
-            if matches!(method, Method::TwoStageBKY(_)) {
-                // Default alpha = 0.05 scales by 1 + alpha = 1.05 even when n = 1.
-                assert!((single[0] - 0.0525).abs() <= 1e-15, "{method}");
-                assert!((surrounded_by_nan[1] - 0.2625).abs() <= 1e-15, "{method}");
+            if matches!(method, Method::TwoStageBKY) {
+                assert!((single[0] - 1.0 / 19.0).abs() <= 1e-15, "{method}");
+                assert!(
+                    (surrounded_by_nan[1] - 1.0 / 3.0).abs() <= 1e-15,
+                    "{method}"
+                );
             } else {
                 assert_eq!(single[0].to_bits(), 0.05_f64.to_bits(), "{method}");
                 assert_eq!(
@@ -723,7 +718,7 @@ mod tests {
                 );
                 if !matches!(
                     method,
-                    Method::QValue(_) | Method::TwoStageBH(_) | Method::TwoStageBKY(_)
+                    Method::QValue(_) | Method::TwoStageBH | Method::TwoStageBKY
                 ) {
                     assert!(
                         adj >= raw,
@@ -901,7 +896,7 @@ mod tests {
                 for (i, (&raw, &val)) in p.iter().zip(adj.iter()).enumerate() {
                     let lo = if matches!(
                         method,
-                        Method::QValue(_) | Method::TwoStageBH(_) | Method::TwoStageBKY(_)
+                        Method::QValue(_) | Method::TwoStageBH | Method::TwoStageBKY
                     ) {
                         0.0
                     } else {
@@ -947,9 +942,8 @@ mod tests {
             let qv_fixed =
                 adjusted_with_n(&p, Method::QValue(Pi0::fixed(0.7).expect("valid")), n)
                     .expect("valid");
-            let alpha = Alpha::default();
-            let tsbh = adjusted_with_n(&p, Method::TwoStageBH(alpha), n).expect("valid");
-            let tsbky = adjusted_with_n(&p, Method::TwoStageBKY(alpha), n).expect("valid");
+            let tsbh = adjusted_with_n(&p, Method::TwoStageBH, n).expect("valid");
+            let tsbky = adjusted_with_n(&p, Method::TwoStageBKY, n).expect("valid");
             #[cfg(feature = "std")]
             let sidak = adjusted_with_n(&p, Method::Sidak, n).expect("valid");
             #[cfg(feature = "std")]
@@ -967,10 +961,8 @@ mod tests {
                 prop_assert!(bh[i] + eps >= qv_lam[i], "bh < qvalue(lambda) at {i}");
                 prop_assert!(bh[i] + eps >= qv_fixed[i], "bh < qvalue(fixed) at {i}");
                 prop_assert!(bh[i] + eps >= tsbh[i], "bh < tsbh at {i}");
-                prop_assert!(
-                    (1.0 + alpha.get()) * bh[i] + eps >= tsbky[i],
-                    "(1+a)*bh < tsbky at {i}"
-                );
+                let expected_bky = (tsbh[i] / (1.0 - tsbh[i])).min(1.0);
+                prop_assert!((expected_bky - tsbky[i]).abs() <= eps, "tsbky at {i}");
                 #[cfg(feature = "std")]
                 {
                     prop_assert!(bonf[i] + eps >= sidak[i], "bonf < sidak at {i}");
@@ -1018,11 +1010,7 @@ mod tests {
             let n2 = n1 + delta;
 
             for &method in Method::ALL {
-                // Adaptive null-proportion methods can jump non-monotonically when `n` changes.
-                if matches!(
-                    method,
-                    Method::QValue(_) | Method::TwoStageBH(_) | Method::TwoStageBKY(_)
-                ) {
+                if matches!(method, Method::QValue(_)) {
                     continue;
                 }
                 let a1 = adjusted_with_n(&p, method, n1).expect("valid");

@@ -25,8 +25,7 @@ pub use qvalue::Pi0;
 pub(crate) use qvalue::qvalue;
 #[cfg(feature = "std")]
 pub(crate) use sidak::{sidak, sidak_iter};
-pub use two_stage::Alpha;
-pub(crate) use two_stage::{two_stage_bh, two_stage_bky};
+pub(crate) use two_stage::two_stage;
 
 use alloc::vec::Vec;
 
