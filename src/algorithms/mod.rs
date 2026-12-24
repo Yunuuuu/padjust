@@ -6,6 +6,7 @@ mod holm;
 #[cfg(feature = "std")]
 mod holm_sidak;
 mod hommel;
+mod qvalue;
 #[cfg(feature = "std")]
 mod sidak;
 
@@ -17,6 +18,8 @@ pub(crate) use holm::holm;
 #[cfg(feature = "std")]
 pub(crate) use holm_sidak::holm_sidak;
 pub(crate) use hommel::hommel;
+pub use qvalue::Pi0;
+pub(crate) use qvalue::qvalue;
 #[cfg(feature = "std")]
 pub(crate) use sidak::{sidak, sidak_iter};
 

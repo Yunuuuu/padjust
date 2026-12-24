@@ -18,6 +18,7 @@ pub(crate) mod private {
         const ONE: Self;
 
         fn from_usize(n: usize) -> Self;
+        fn from_f64(x: f64) -> Self;
         fn is_nan(self) -> bool;
         fn abs(self) -> Self;
         fn to_bits(self) -> Self::Bits;
@@ -36,6 +37,15 @@ pub(crate) mod private {
         #[inline]
         fn from_usize(n: usize) -> Self {
             n as Self
+        }
+
+        #[inline]
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "downcast validated f64 scalar (such as pi0 in (0, 1]) to f32"
+        )]
+        fn from_f64(x: f64) -> Self {
+            x as Self
         }
 
         #[inline]
@@ -75,6 +85,11 @@ pub(crate) mod private {
         #[inline]
         fn from_usize(n: usize) -> Self {
             n as Self
+        }
+
+        #[inline]
+        fn from_f64(x: f64) -> Self {
+            x
         }
 
         #[inline]

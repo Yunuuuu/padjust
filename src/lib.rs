@@ -24,6 +24,8 @@
 //!   Benjamini–Hochberg FDR correction
 //! - [`Method::BenjaminiYekutieli`] ([`Method::BY`]) — Benjamini–Yekutieli FDR
 //!   correction under arbitrary dependence
+//! - [`Method::QValue`] — Storey's q-value adaptive FDR correction with
+//!   configurable [`Pi0`] estimation
 //! - `Method::Sidak` *(requires `std`, enabled by default)* — Šidák FWER
 //!   correction
 //! - `Method::HolmSidak` *(requires `std`, enabled by default)* — Holm–Šidák
@@ -73,6 +75,7 @@ mod algorithms;
 mod error;
 mod float;
 
+pub use crate::algorithms::Pi0;
 pub use crate::error::Error;
 pub use crate::float::Float;
 
@@ -100,6 +103,9 @@ pub enum Method {
     /// Benjamini–Yekutieli step-up procedure (2001) controlling the FDR under
     /// arbitrary dependence. Also aliased as [`Method::BY`].
     BenjaminiYekutieli,
+    /// Storey's q-value adaptive FDR procedure (Storey, 2002; Storey &
+    /// Tibshirani, 2003) using the given [`Pi0`] estimator.
+    QValue(Pi0),
     /// Šidák correction (`1 - (1 - p)^n`, Šidák, 1967) controlling the FWER
     /// under independence or non-negative dependence.
     ///
@@ -126,7 +132,8 @@ impl Method {
     /// Alias for [`Method::BenjaminiHochberg`] (matches R's `"fdr"`).
     pub const FDR: Self = Self::BenjaminiHochberg;
 
-    /// All supported adjustment methods.
+    /// All supported adjustment methods (with default configuration for
+    /// parameterized methods).
     pub const ALL: &[Self] = &[
         Self::Holm,
         Self::Hochberg,
@@ -138,6 +145,7 @@ impl Method {
         Self::Sidak,
         #[cfg(feature = "std")]
         Self::HolmSidak,
+        Self::QValue(Pi0::bootstrap()),
         Self::None,
     ];
 
@@ -162,6 +170,7 @@ impl Method {
             Self::Bonferroni => "bonferroni",
             Self::BenjaminiHochberg => "BH",
             Self::BenjaminiYekutieli => "BY",
+            Self::QValue(_) => "qvalue",
             #[cfg(feature = "std")]
             Self::Sidak => "sidak",
             #[cfg(feature = "std")]
@@ -397,7 +406,8 @@ impl Method {
         let mut slots = collect_iter(iter)?;
         let non_nan_len = slots.len();
         let n = resolve_n(explicit_n, non_nan_len)?;
-        if n <= 1 || non_nan_len == 0 {
+        let is_fixed_qvalue = matches!(self, Self::QValue(pi0) if pi0.is_fixed());
+        if non_nan_len == 0 || (n <= 1 && !is_fixed_qvalue) {
             return Ok(());
         }
         // Validated inputs lie in [0.0, 1.0], so `abs().to_bits()` preserves
@@ -410,6 +420,7 @@ impl Method {
             Self::Hommel => algorithms::hommel(&mut slots, n),
             Self::BenjaminiHochberg => algorithms::benjamini_hochberg(&mut slots, n),
             Self::BenjaminiYekutieli => algorithms::benjamini_yekutieli(&mut slots, n),
+            Self::QValue(pi0) => algorithms::qvalue(&mut slots, n, pi0),
             #[cfg(feature = "std")]
             Self::HolmSidak => algorithms::holm_sidak(&mut slots, n),
             _ => unreachable!(),
@@ -431,11 +442,11 @@ impl FromStr for Method {
     /// Parses a method name case-insensitively.
     ///
     /// Accepts canonical names (`"holm"`, `"hochberg"`, `"hommel"`,
-    /// `"bonferroni"`, `"BH"`, `"BY"`, `"fdr"`, `"none"`, and with the `std`
-    /// feature `"sidak"`, `"holm-sidak"`) as well as full
-    /// hyphenated/underscored names (`"benjamini-hochberg"`,
-    /// `"benjamini_hochberg"`, `"benjamini-yekutieli"`,
-    /// `"benjamini_yekutieli"`, `"holm_sidak"`).
+    /// `"bonferroni"`, `"BH"`, `"BY"`, `"fdr"`, `"qvalue"`, `"none"`, and with
+    /// the `std` feature `"sidak"`, `"holm-sidak"`) as well as aliases
+    /// (`"benjamini-hochberg"`, `"benjamini_hochberg"`,
+    /// `"benjamini-yekutieli"`, `"benjamini_yekutieli"`, `"storey"`,
+    /// `"q-value"`, `"q_value"`, `"holm_sidak"`).
     ///
     /// # Errors
     ///
@@ -467,6 +478,12 @@ impl FromStr for Method {
             || s.eq_ignore_ascii_case("benjamini_yekutieli")
         {
             Ok(Self::BenjaminiYekutieli)
+        } else if s.eq_ignore_ascii_case("qvalue")
+            || s.eq_ignore_ascii_case("q-value")
+            || s.eq_ignore_ascii_case("q_value")
+            || s.eq_ignore_ascii_case("storey")
+        {
+            Ok(Self::QValue(Pi0::default()))
         } else if s.eq_ignore_ascii_case("none") {
             Ok(Self::None)
         } else {
@@ -619,6 +636,7 @@ mod tests {
         const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
 
         assert_send_sync_static::<Method>();
+        assert_send_sync_static::<Pi0>();
         assert_send_sync_static::<Error>();
     }
 
@@ -656,9 +674,9 @@ mod tests {
         assert_eq!(Method::BY, Method::BenjaminiYekutieli);
 
         #[cfg(feature = "std")]
-        assert_eq!(Method::ALL.len(), 9);
+        assert_eq!(Method::ALL.len(), 10);
         #[cfg(not(feature = "std"))]
-        assert_eq!(Method::ALL.len(), 7);
+        assert_eq!(Method::ALL.len(), 8);
         for &method in Method::ALL {
             let s = method.to_string();
             assert_eq!(s, method.as_str());
@@ -682,6 +700,10 @@ mod tests {
             ("by", Method::BenjaminiYekutieli),
             ("benjamini-yekutieli", Method::BenjaminiYekutieli),
             ("Benjamini_Yekutieli", Method::BenjaminiYekutieli),
+            ("qvalue", Method::QValue(Pi0::default())),
+            ("Q-VALUE", Method::QValue(Pi0::default())),
+            ("q_value", Method::QValue(Pi0::default())),
+            ("storey", Method::QValue(Pi0::default())),
             #[cfg(feature = "std")]
             ("sidak", Method::Sidak),
             #[cfg(feature = "std")]
@@ -698,7 +720,7 @@ mod tests {
             assert_eq!(input.parse::<Method>(), Ok(expected), "input {input:?}");
         }
 
-        for bad in ["", " ", " BH ", "storey", "unknown"] {
+        for bad in ["", " ", " BH ", "unknown"] {
             let err: Error = bad.parse::<Method>().expect_err("should fail");
             assert_eq!(
                 err,
@@ -914,10 +936,12 @@ mod tests {
                     (0.0..=1.0).contains(&adj),
                     "method={method} idx={idx} raw={raw:?} adj={adj:?}"
                 );
-                assert!(
-                    adj >= raw,
-                    "method={method} idx={idx}: adj {adj:?} < raw {raw:?}"
-                );
+                if !matches!(method, Method::QValue(_)) {
+                    assert!(
+                        adj >= raw,
+                        "method={method} idx={idx}: adj {adj:?} < raw {raw:?}"
+                    );
+                }
             }
         }
     }
@@ -1135,8 +1159,13 @@ mod tests {
                 prop_assert_eq!(adj.len(), p.len());
 
                 for (i, (&raw, &val)) in p.iter().zip(adj.iter()).enumerate() {
+                    let lo = if matches!(method, Method::QValue(_)) {
+                        0.0
+                    } else {
+                        raw - 1e-15
+                    };
                     prop_assert!(
-                        val >= raw - 1e-15 && val <= 1.0,
+                        val >= lo && val <= 1.0,
                         "method={method} i={i} raw={raw} adj={val}"
                     );
                 }
@@ -1167,6 +1196,14 @@ mod tests {
             let homm = adjusted_with_n(&p, Method::Hommel, n).expect("valid");
             let bh = adjusted_with_n(&p, Method::BH, n).expect("valid");
             let by = adjusted_with_n(&p, Method::BY, n).expect("valid");
+            let qv_boot = adjusted_with_n(&p, Method::QValue(Pi0::bootstrap()), n).expect("valid");
+            let qv_smooth = adjusted_with_n(&p, Method::QValue(Pi0::smoother()), n).expect("valid");
+            let qv_lam =
+                adjusted_with_n(&p, Method::QValue(Pi0::lambda(0.5).expect("valid")), n)
+                    .expect("valid");
+            let qv_fixed =
+                adjusted_with_n(&p, Method::QValue(Pi0::fixed(0.7).expect("valid")), n)
+                    .expect("valid");
             #[cfg(feature = "std")]
             let sidak = adjusted_with_n(&p, Method::Sidak, n).expect("valid");
             #[cfg(feature = "std")]
@@ -1179,6 +1216,10 @@ mod tests {
                 prop_assert!(hoch[i] + eps >= homm[i], "hochberg < hommel at {i}");
                 prop_assert!(homm[i] + eps >= bh[i], "hommel < bh at {i}");
                 prop_assert!(by[i] + eps >= bh[i], "by < bh at {i}");
+                prop_assert!(bh[i] + eps >= qv_boot[i], "bh < qvalue(bootstrap) at {i}");
+                prop_assert!(bh[i] + eps >= qv_smooth[i], "bh < qvalue(smoother) at {i}");
+                prop_assert!(bh[i] + eps >= qv_lam[i], "bh < qvalue(lambda) at {i}");
+                prop_assert!(bh[i] + eps >= qv_fixed[i], "bh < qvalue(fixed) at {i}");
                 #[cfg(feature = "std")]
                 {
                     prop_assert!(bonf[i] + eps >= sidak[i], "bonf < sidak at {i}");
@@ -1226,6 +1267,10 @@ mod tests {
             let n2 = n1 + delta;
 
             for &method in Method::ALL {
+                // Adaptive pi0 estimation can jump non-monotonically when `n` changes.
+                if matches!(method, Method::QValue(_)) {
+                    continue;
+                }
                 let a1 = adjusted_with_n(&p, method, n1).expect("valid");
                 let a2 = adjusted_with_n(&p, method, n2).expect("valid");
                 for (i, (&v1, &v2)) in a1.iter().zip(a2.iter()).enumerate() {
@@ -1449,6 +1494,51 @@ mod tests {
                 Err(Error::InvalidCount { n: 0, min_n: 1 })
             );
             assert_eq!(single[0].to_bits(), 0.5_f64.to_bits());
+        }
+    }
+
+    #[test]
+    fn qvalue_parameter_validation_and_single_element_fixed_pi0() {
+        for bad_lambda in [-0.1, 1.0, 1.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let err = Pi0::lambda(bad_lambda).expect_err("invalid lambda");
+            assert!(matches!(err, Error::InvalidLambda { .. }));
+        }
+
+        for bad_pi0 in [0.0, -0.5, 1.0 + f64::EPSILON, f64::NAN, f64::INFINITY] {
+            let err = Pi0::fixed(bad_pi0).expect_err("invalid pi0");
+            assert!(matches!(err, Error::InvalidPi0 { .. }));
+        }
+
+        // -0.0 and +0.0 normalize to equal Pi0 values.
+        assert_eq!(
+            Pi0::lambda(-0.0).expect("valid"),
+            Pi0::lambda(0.0).expect("valid")
+        );
+        assert_eq!(Pi0::default(), Pi0::bootstrap());
+
+        // Fixed pi0 still scales when n == 1.
+        let fixed_half = Pi0::fixed(0.5).expect("valid");
+        let mut single = [0.2_f64];
+        Method::QValue(fixed_half)
+            .adjust(&mut single)
+            .expect("valid");
+        assert!((single[0] - 0.1).abs() <= 1e-15);
+
+        let mut single_iter = [0.2_f64];
+        Method::QValue(fixed_half)
+            .adjust_iter(single_iter.iter_mut())
+            .expect("valid iter");
+        assert_eq!(single[0].to_bits(), single_iter[0].to_bits());
+
+        // Pi0::lambda(0.0) always yields pi0 = 1.0 (identical to BH).
+        let mut q_zero_lam = [0.04_f64, 0.001, 0.2, 0.01, 0.05];
+        let mut bh = q_zero_lam;
+        Method::QValue(Pi0::lambda(0.0).expect("valid"))
+            .adjust(&mut q_zero_lam)
+            .expect("valid");
+        Method::BH.adjust(&mut bh).expect("valid");
+        for (a, b) in q_zero_lam.iter().zip(&bh) {
+            assert_eq!(a.to_bits(), b.to_bits());
         }
     }
 }

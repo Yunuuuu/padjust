@@ -29,4 +29,18 @@ pub enum Error {
         /// Unrecognized method string.
         input: String,
     },
+
+    /// A [`Pi0::lambda`](crate::Pi0::lambda) threshold fell outside `[0.0, 1.0)`.
+    #[error("q-value lambda ({value}) must be in [0.0, 1.0)")]
+    InvalidLambda {
+        /// The invalid lambda threshold supplied.
+        value: f64,
+    },
+
+    /// A [`Pi0::fixed`](crate::Pi0::fixed) value fell outside `(0.0, 1.0]`.
+    #[error("q-value pi0 ({value}) must be in (0.0, 1.0]")]
+    InvalidPi0 {
+        /// The invalid pi0 proportion supplied.
+        value: f64,
+    },
 }
