@@ -18,6 +18,7 @@ cases <- list(
   list(name="subnormals", p=c(5e-324, 5e-324, 1e-323, 1.5e-323, 2e-323, 3e-323), n=10),
   list(name="large_1000", p=rbeta(1000, 0.4, 4), n=1000),
   list(name="large_mixture_1000", p=c(rbeta(300, 0.2, 5), runif(700)), n=1000),
+  list(name="hommel_threshold", p=c(0.00101, rep(0.021, 20), rep(0.041, 20), rep(1, 9)), n=50),
   list(name="smoother_empty_tail", p=c(0.75, 0.75), n=2)
 )
 
@@ -195,6 +196,12 @@ fn live_differential_parity_with_r() {
         for (i, (&got, &want)) in input.iter().zip(expected.iter()).enumerate() {
             if want.is_nan() {
                 assert!(got.is_nan(), "{name}/{label}[{i}]: expected NaN, got {got}");
+            } else if method == Method::Hommel {
+                assert_eq!(
+                    got.to_bits(),
+                    want.to_bits(),
+                    "{name}/{label}[{i}]: got {got:?}, want {want:?}"
+                );
             } else {
                 let diff = (got - want).abs();
                 let tol = 1e-13_f64.max(want.abs() * 1e-13);
@@ -209,11 +216,11 @@ fn live_differential_parity_with_r() {
 
     // Four cases have no bootstrap reference because max(p) < 0.95.
     #[cfg(feature = "std")]
-    assert_eq!(checked_cases, 10 * 15 - 4, "unexpected checked case count");
+    assert_eq!(checked_cases, 11 * 15 - 4, "unexpected checked case count");
     #[cfg(not(feature = "std"))]
     assert_eq!(
         checked_cases,
-        10 * 13 - 4,
+        11 * 13 - 4,
         "unexpected no_std checked case count"
     );
 }

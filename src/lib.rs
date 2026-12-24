@@ -1,27 +1,20 @@
 //! Multiple-testing p-value adjustment in Rust.
 //!
-//! `padjust` provides `#![no_std]`-compatible (requiring `alloc`) in-place
-//! p-value adjustment:
+//! Use [`Method::adjust`] for slices or [`Method::adjust_iter`] for iterators
+//! of mutable references. Both adjust p-values in place and leave `NaN` values
+//! untouched. By default, `n` is the number of non-`NaN` p-values.
 //!
-//! - **In-place API**: [`Method::adjust`] and [`Method::adjust_with_n`] operate
-//!   on contiguous slices (`&mut [f64]`, `&mut [f32]`, `&mut Vec<T>`,
-//!   `&mut [T; N]`); [`Method::adjust_iter`] and [`Method::adjust_iter_with_n`]
-//!   accept any `IntoIterator<Item = &mut T>` where `T: Float`.
-//! - **Precision**: All corrections use `f64` arithmetic. For `f32` inputs,
-//!   results are rounded to `f32` only on write-back.
-//! - **`NaN` handling**: `NaN` values are left untouched and excluded from
-//!   adjustment. When `n` is omitted, it defaults to the number of **non-`NaN`**
-//!   values (matching R's `n = length(p)` after filtering `!is.na(p)`).
+//! All methods compute in `f64` and round `f32` results only on write-back.
+//! The crate supports `no_std` with `alloc`.
 //!
 //! # Methods
 //!
-//! Methods shared with R's `stats::p.adjust` match its results:
+//! Methods shared with R's `stats::p.adjust` match its results.
 //!
 //! - [`Method::Bonferroni`] — Bonferroni FWER correction
 //! - [`Method::Holm`] — Holm–Bonferroni step-down FWER correction
 //! - [`Method::Hochberg`] — Hochberg step-up FWER correction
-//! - [`Method::Hommel`] — Hommel closed-testing FWER correction (O(*n* log *n*)
-//!   via Meijer, Krebs, & Goeman, 2019)
+//! - [`Method::Hommel`] — Hommel closed-testing FWER correction
 //! - [`Method::BenjaminiHochberg`] ([`Method::BH`] / [`Method::FDR`]) —
 //!   Benjamini–Hochberg FDR correction
 //! - [`Method::BenjaminiYekutieli`] ([`Method::BY`]) — Benjamini–Yekutieli FDR

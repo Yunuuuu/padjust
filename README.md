@@ -1,32 +1,25 @@
 # padjust
 
-Multiple-testing p-value adjustment in Rust.
-
-- **`no_std` compatible**.
-- **In-place API**: `Method::adjust` / `Method::adjust_with_n` operate on contiguous `&mut [T]` slices (`f32` or `f64`, zero allocation for non-ranking methods); `Method::adjust_iter` / `Method::adjust_iter_with_n` accept any `IntoIterator<Item = &mut T>`.
-- **Precision**: All corrections use `f64` arithmetic. For `f32` inputs, results are rounded to `f32` only on write-back.
-- **R parity**: methods shared with R's `stats::p.adjust` match its results and `NaN` handling.
+Adjust p-values for multiple testing in Rust. `padjust` works in place on slices and iterators of mutable references.
+All methods compute in `f64` and round `f32` results only on write-back.
+On slices, `Bonferroni`, `Sidak`, and `None` need no heap allocation.
 
 ## Methods
 
-| Variant                      | Aliases                     | Name             | Controls | Complexity    | Feature         |
-| ---------------------------- | --------------------------- | ---------------- | -------- | ------------- | --------------- |
-| `Method::Bonferroni`         | —                           | `"bonferroni"`   | FWER     | $O(n)$        | `no_std`        |
-| `Method::Sidak`              | —                           | `"sidak"`        | FWER     | $O(n)$        | `std` (default) |
-| `Method::Holm`               | —                           | `"holm"`         | FWER     | $O(n \log n)$ | `no_std`        |
-| `Method::HolmSidak`          | —                           | `"holm-sidak"`   | FWER     | $O(n \log n)$ | `std` (default) |
-| `Method::Hochberg`           | —                           | `"hochberg"`     | FWER     | $O(n \log n)$ | `no_std`        |
-| `Method::Hommel`             | —                           | `"hommel"`       | FWER     | $O(n \log n)$ | `no_std`        |
-| `Method::BenjaminiHochberg`  | `Method::BH`, `Method::FDR` | `"BH"` (`"fdr"`) | FDR      | $O(n \log n)$ | `no_std`        |
-| `Method::BenjaminiYekutieli` | `Method::BY`                | `"BY"`           | FDR      | $O(n \log n)$ | `no_std`        |
-| `Method::QValue(Pi0)`        | —                           | `"qvalue"`       | FDR      | $O(n \log n)$ | `no_std`        |
-| `Method::TwoStageBH(Alpha)`  | —                           | `"tsbh"`         | FDR      | $O(n \log n)$ | `no_std`        |
-| `Method::TwoStageBKY(Alpha)` | —                           | `"tsbky"`        | FDR      | $O(n \log n)$ | `no_std`        |
-| `Method::None`               | —                           | `"none"`         | —        | $O(n)$        | `no_std`        |
-
-`Method::QValue` uses `Method::BH` when the estimated `pi0` is nonpositive.
-`Pi0::smoother()` also uses BH if no p-value reaches the last grid point, `0.95`.
-When `n` exceeds the non-NaN count, the extra comparisons count as p-values of `1.0` for this estimate.
+| Variant                      | Controls | Time complexity | Feature         |
+| ---------------------------- | -------- | --------------- | --------------- |
+| `Method::Bonferroni`         | FWER     | $O(n)$          | `no_std`        |
+| `Method::Sidak`              | FWER     | $O(n)$          | `std` (default) |
+| `Method::Holm`               | FWER     | $O(n \log n)$   | `no_std`        |
+| `Method::HolmSidak`          | FWER     | $O(n \log n)$   | `std` (default) |
+| `Method::Hochberg`           | FWER     | $O(n \log n)$   | `no_std`        |
+| `Method::Hommel`             | FWER     | $O(n \log n)$<br>$O(n^2)$ (worst case) | `no_std`        |
+| `Method::BenjaminiHochberg`  | FDR      | $O(n \log n)$   | `no_std`        |
+| `Method::BenjaminiYekutieli` | FDR      | $O(n \log n)$   | `no_std`        |
+| `Method::QValue(Pi0)`        | FDR      | $O(n \log n)$   | `no_std`        |
+| `Method::TwoStageBH(Alpha)`  | FDR      | $O(n \log n)$   | `no_std`        |
+| `Method::TwoStageBKY(Alpha)` | FDR      | $O(n \log n)$   | `no_std`        |
+| `Method::None`               | —        | $O(n)$          | `no_std`        |
 
 ## Usage
 
@@ -56,14 +49,15 @@ assert_eq!(method, Method::BenjaminiHochberg);
 assert_eq!(method.to_string(), "BH");
 ```
 
-## R Parity
+## R compatibility
 
-- **`NaN` handling**: `NaN` entries remain in their original positions and are excluded from adjustment. When `n` is omitted, it defaults to the number of non-`NaN` entries (matching R's `n = length(p)` after filtering `!is.na(p)`).
-- **Verified against R**: methods available in R's `stats::p.adjust` are cross-checked via `tests/r.rs` (`cargo test --test r -- --ignored`).
+Methods shared with R's `stats::p.adjust` [match its results](tests/r.rs).
+`NaN` values stay in place and do not count toward the default `n`.
 
 ## `no_std`
 
-`padjust` is `#![no_std]` (requires `alloc`, Rust 1.85+ / Edition 2024). Disable default features to omit `std` (`Method::Sidak` and `Method::HolmSidak` require `std`):
+Disable default features to use `padjust` with `alloc` and Rust 1.85 or later.
+Only `Sidak` and `HolmSidak` require `std`.
 
 ```toml
 [dependencies]

@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 use crate::{Error, Float};
 
 use super::hochberg::hochberg_impl;
-use super::{apply_sorted_iter, clamp_one, max_non_nan};
+use super::{apply_sorted_iter, clamp_one, max_non_nan, min_non_nan};
 
 pub(crate) fn hommel<'a, T, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
 where
@@ -13,13 +13,21 @@ where
     apply_sorted_iter(iter, explicit_n, hommel_impl)
 }
 
-/// Exact Hommel adjustment on ascending-sorted slots in `[0.0, 1.0]` (`n >= 2`).
+/// Hommel adjustment on ascending-sorted slots in `[0.0, 1.0]`.
 ///
-/// Matches R's `stats::p.adjust`: delegates to Hochberg when `n == 2`, and for
-/// `n >= 3` computes `adj_i = max_{j=1..=n} (j * min(p_i, c_j))` in O(lp) time
-/// and space via Meijer, Krebs, & Goeman (2019), handling `n > lp` without
-/// materializing the `n - lp` implicit trailing ones.
+/// The hull of Meijer, Krebs, & Goeman (2019) locates the candidates for
+/// `cap_j = min_{r=1..j} (j * p_(n-j+r)) / r`. Each output is the maximum
+/// of `min(j * p_i, cap_j)` over all j. The sweep uses O(lp) space without
+/// materializing implicit ones.
 fn hommel_impl<T: Float>(slots: &mut [&mut T], n: usize) {
+    // Increase the search radius by one every 1 / sqrt(4ε) ranks.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the reciprocal is an exact positive integer and its square root fits in 32 bits"
+    )]
+    const RADIUS_STEP: usize = ((1.0 / (4.0 * f64::EPSILON)) as u64).isqrt() as usize;
+
     if n <= 1 {
         return;
     }
@@ -31,24 +39,38 @@ fn hommel_impl<T: Float>(slots: &mut [&mut T], n: usize) {
     let lp = slots.len();
     let pad = n - lp;
 
-    // Store `(y_opt, denom)` un-divided for `j = pad + 1 + idx` so we can
-    // evaluate `(j * y_opt) / denom` in R's order without subnormal underflow.
-    let mut opt_high: Vec<(f64, usize)> = Vec::with_capacity(lp);
+    // Revisit near-ties in R's arithmetic order. Rows in a block share
+    // the candidate interval between the two neighboring tangents.
+    let radius = (lp - 1) / RADIUS_STEP;
+    let stride = 2 * radius + 1;
+    let mut next_sample = radius + 1;
+    let mut caps = Vec::with_capacity(lp);
+    let mut upper = lp;
+    let mut tangent = lp;
+    let mut record_caps = |end: usize, next: usize| {
+        let lo = next.saturating_sub(radius);
+        let hi = (upper + radius).min(lp);
+        for idx in caps.len()..end {
+            let m = lp - idx - 1;
+            let j = (n - m) as f64;
+            // The implicit ones contribute a minimum of 1.
+            let mut best = 1.0;
+            for x in lo.max(m + 1)..=hi {
+                let p: f64 = (*slots[x - 1]).into();
+                best = min_non_nan(best, (j * p) / (x - m) as f64);
+            }
+            caps.push(best);
+        }
+        (upper, tangent) = (tangent, next);
+    };
 
     // Lower convex hull of `(k, p_k)` stored in decreasing `x` order inside
     // `hull[head..]`: push smaller `x` at the back, advance `head` to drop
     // dominated larger `x`.
-    let mut hull: Vec<(usize, f64)> = Vec::with_capacity(lp.min(256) + 2);
+    let mut hull: Vec<(usize, f64)> = Vec::with_capacity(lp.min(256));
     let mut head = 0_usize;
 
-    if pad > 0 {
-        // Among implicit trailing `(lp + 1, 1.0)..=(n, 1.0)`, only `(n, 1.0)`
-        // can minimize slope from `(m, 0)` for `m < lp`.
-        hull.push((n, 1.0_f64));
-    }
-
-    for idx in 0..lp {
-        let m = lp - 1 - idx;
+    for m in (0..lp).rev() {
         let x_new = m + 1;
         let y_new: f64 = (*slots[m]).into();
 
@@ -87,21 +109,27 @@ fn hommel_impl<T: Float>(slots: &mut [&mut T], n: usize) {
             }
         }
 
-        let (x_opt, y_opt) = hull[head];
-        opt_high.push((y_opt, x_opt - m));
+        // Score the preceding block between its two neighboring tangents,
+        // including points that left the hull.
+        if lp - m == next_sample {
+            record_caps(next_sample - radius - 1, hull[head].0);
+            next_sample += stride;
+        }
     }
+    record_caps(lp, 1);
 
+    // Once j * val exceeds cap_j, the cap applies to all later values.
     let mut suffix_start = lp;
     let mut suffix_max = 0.0_f64;
     for slot in slots.iter_mut() {
         let val: f64 = (**slot).into();
         while suffix_start > 0 {
-            let (y_opt, denom) = opt_high[suffix_start - 1];
-            if y_opt >= val * denom as f64 {
+            let cap = caps[suffix_start - 1];
+            let j = (pad + suffix_start) as f64;
+            if j * val <= cap {
                 break;
             }
-            let j = (pad + suffix_start) as f64;
-            suffix_max = max_non_nan(suffix_max, (j * y_opt) / denom as f64);
+            suffix_max = max_non_nan(suffix_max, cap);
             suffix_start -= 1;
         }
         let adjusted = max_non_nan((pad + suffix_start) as f64 * val, suffix_max);
@@ -171,6 +199,36 @@ mod tests {
                 "mismatch at index {i} for input={input:?}, n={n}: fast={f:?}, def={e:?}"
             );
         }
+    }
+
+    #[test]
+    fn tied_cross_products_match_r_at_threshold() {
+        let p = [0.015, 0.03, 0.05 * 0.75, 0.05];
+        let adjusted = run_hommel(&p, p.len());
+        assert_eq!(adjusted[0].to_bits(), 0.05_f64.to_bits());
+        assert_fast_matches_definition(&p, p.len());
+    }
+
+    #[test]
+    fn distinct_cross_products_match_r_at_threshold() {
+        let mut p = [1.0; 50];
+        p[0] = 0.00101;
+        p[1..21].fill(0.021);
+        p[21..41].fill(0.041);
+        let adjusted = run_hommel(&p, p.len());
+        assert_eq!(adjusted[0].to_bits(), 0.05_f64.to_bits());
+        assert_fast_matches_definition(&p, p.len());
+    }
+
+    #[test]
+    fn rounded_scores_match_definition_on_collinear_points() {
+        // At j = 5, rank 3 alone rounds down even though it leaves the hull.
+        let step = 0.011 / 5.0;
+        let p = [0.0025, 2.0 * step, 3.0 * step, 4.0 * step, 5.0 * step];
+        assert_fast_matches_definition(&p, p.len());
+
+        // At j = 3, the cap rounds below j * p[0] despite p[2] == 3 * p[0].
+        assert_fast_matches_definition(&[0.059, 0.177, 0.177], 3);
     }
 
     #[test]
@@ -261,14 +319,7 @@ mod tests {
             let n = (p.len() + extra_n).max(2);
             let got = run_hommel(&p, n);
             let expected = hommel_definition(&p, n);
-            for (i, (&g, &w)) in got.iter().zip(expected.iter()).enumerate() {
-                prop_assert!(
-                    (g - w).abs() <= 1e-13,
-                    "idx {i} (n={n}, lp={}): got {g:?}, want {w:?}, diff {}",
-                    p.len(),
-                    (g - w).abs()
-                );
-            }
+            prop_assert_eq!(got, expected);
         }
 
         #[test]
