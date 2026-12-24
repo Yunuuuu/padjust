@@ -55,29 +55,27 @@ fn two_stage_impl<T: Float, const BKY: bool>(slots: &mut [&mut T], n: usize) {
 
 #[cfg(test)]
 mod tests {
-    use crate::Method;
+    use super::two_stage;
 
     #[test]
     fn two_stage_returns_the_first_rejection_level_for_each_hypothesis() {
-        for (method, expected) in [
-            (Method::TwoStageBH, [0.02, 0.2]),
-            (Method::TwoStageBKY, [1.0 / 49.0, 0.25]),
-        ] {
-            let mut p = [0.01_f64, 0.4];
-            method.adjust(&mut p).expect("valid");
-            for (got, want) in p.into_iter().zip(expected) {
-                assert!(
-                    (got - want).abs() <= 1e-15,
-                    "{method} got {got}, want {want}"
-                );
-            }
+        let mut bh = [0.01_f64, 0.4];
+        let mut bky = bh;
+        two_stage::<_, _, false>(bh.iter_mut(), None).expect("valid");
+        two_stage::<_, _, true>(bky.iter_mut(), None).expect("valid");
+
+        for (got, want) in bh.into_iter().zip([0.02, 0.2]) {
+            assert!((got - want).abs() <= 1e-15, "BH got {got}, want {want}");
+        }
+        for (got, want) in bky.into_iter().zip([1.0 / 49.0, 0.25]) {
+            assert!((got - want).abs() <= 1e-15, "BKY got {got}, want {want}");
         }
     }
 
     #[test]
     fn two_stage_bh_handles_tied_bh_values_and_first_stage_jumps() {
         let mut p = [0.031_25_f64, 0.093_75, 0.140_625, 0.625];
-        Method::TwoStageBH.adjust(&mut p).expect("valid");
+        two_stage::<_, _, false>(p.iter_mut(), None).expect("valid");
         let expected = [0.125, 0.140_625, 0.140_625, 0.187_5];
         assert_eq!(p.map(f64::to_bits), expected.map(f64::to_bits));
     }
@@ -85,38 +83,40 @@ mod tests {
     #[test]
     fn two_stage_bky_rejects_all_four_at_exactly_one_half() {
         let mut p = [0.25_f64, 0.25, 0.25, 1.0];
-        Method::TwoStageBKY.adjust(&mut p).expect("valid");
+        two_stage::<_, _, true>(p.iter_mut(), None).expect("valid");
         assert_eq!(p.map(f64::to_bits), [0.5_f64.to_bits(); 4]);
     }
 
     #[test]
     fn two_stage_treats_missing_comparisons_as_ones() {
-        for method in [Method::TwoStageBH, Method::TwoStageBKY] {
+        fn check<const BKY: bool>() {
             let mut p = [0.015_625_f64, 0.062_5, 1.0];
             let mut padded = [0.015_625_f64, 0.062_5, 1.0, 1.0];
-            method.adjust_with_n(&mut p, 4).expect("valid");
-            method.adjust(&mut padded).expect("valid");
+            two_stage::<_, _, BKY>(p.iter_mut(), Some(4)).expect("valid");
+            two_stage::<_, _, BKY>(padded.iter_mut(), None).expect("valid");
             assert_eq!(p.map(f64::to_bits), padded.map(f64::to_bits)[..3]);
         }
+
+        check::<false>();
+        check::<true>();
     }
 
     #[test]
     fn two_stage_bky_caps_values_at_one() {
         let mut p = [0.0_f64, 0.125, 1.0, 1.0, 1.0];
-        Method::TwoStageBKY.adjust(&mut p).expect("valid");
+        two_stage::<_, _, true>(p.iter_mut(), None).expect("valid");
         let expected = [0.0, 1.0 / 3.0, 1.0, 1.0, 1.0];
         assert_eq!(p.map(f64::to_bits), expected.map(f64::to_bits));
     }
 
     #[test]
     fn two_stage_f32_rounds_only_after_final_scaling() {
-        for (method, expected) in [
-            (Method::TwoStageBH, 0.030_000_001_f32),
-            (Method::TwoStageBKY, 0.030_927_835_f32),
-        ] {
-            let mut p = [0.001_f32, 0.012];
-            method.adjust_with_n(&mut p, 6).expect("valid");
-            assert_eq!(p[1].to_bits(), expected.to_bits(), "{method}");
-        }
+        let mut bh = [0.001_f32, 0.012];
+        let mut bky = bh;
+        two_stage::<_, _, false>(bh.iter_mut(), Some(6)).expect("valid");
+        two_stage::<_, _, true>(bky.iter_mut(), Some(6)).expect("valid");
+
+        assert_eq!(bh[1].to_bits(), 0.030_000_001_f32.to_bits());
+        assert_eq!(bky[1].to_bits(), 0.030_927_835_f32.to_bits());
     }
 }
