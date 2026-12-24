@@ -1,72 +1,3 @@
-/// Adjusts p-values in place for multiple comparisons using `method`.
-///
-/// Equivalent to [`method.adjust(p)`](Method::adjust). Accepts any iterator
-/// yielding `&mut f64` (`&mut [f64]`, `&mut Vec<f64>`, `&mut [f64; N]`, mapped
-/// fields, etc.). The number of comparisons `n` defaults to the count of
-/// non-`NaN` values, and `NaN` entries are left untouched.
-///
-/// # Errors
-///
-/// Returns [`Error::InvalidPValue`] if any non-`NaN` entry is outside
-/// `[0.0, 1.0]` (including `±inf`). On error, no elements are modified.
-///
-/// # Examples
-///
-/// ```
-/// use padjust::{Method, adjust};
-///
-/// # fn main() -> Result<(), padjust::Error> {
-/// let mut p = [0.01, f64::NAN, 0.04];
-/// adjust(&mut p, Method::Bonferroni)?;
-/// assert!((p[0] - 0.02).abs() < 1e-12);
-/// assert!(p[1].is_nan());
-/// assert!((p[2] - 0.08).abs() < 1e-12);
-/// # Ok(())
-/// # }
-/// ```
-#[inline]
-pub fn adjust<'a, I>(p: I, method: Method) -> Result<(), Error>
-where
-    I: IntoIterator<Item = &'a mut f64>,
-{
-    method.adjust(p)
-}
-
-/// Adjusts p-values in place for multiple comparisons using `method` and an
-/// explicit total number of comparisons `n`.
-///
-/// Equivalent to [`method.adjust_with_n(p, n)`](Method::adjust_with_n). `n`
-/// may be greater than the number of non-`NaN` values yielded by `p`, and
-/// `NaN` entries are left untouched.
-///
-/// # Errors
-///
-/// Returns [`Error::InvalidPValue`] if any non-`NaN` entry is outside
-/// `[0.0, 1.0]` (including `±inf`), or [`Error::InvalidCount`] if `n` is
-/// smaller than the number of non-`NaN` values in `p`. On error, no elements
-/// are modified.
-///
-/// # Examples
-///
-/// ```
-/// use padjust::{Method, adjust_with_n};
-///
-/// # fn main() -> Result<(), padjust::Error> {
-/// let mut p = [0.01, 0.04];
-/// adjust_with_n(&mut p, Method::Holm, 5)?;
-/// assert!((p[0] - 0.05).abs() < 1e-12);
-/// assert!((p[1] - 0.16).abs() < 1e-12);
-/// # Ok(())
-/// # }
-/// ```
-#[inline]
-pub fn adjust_with_n<'a, I>(p: I, method: Method, n: usize) -> Result<(), Error>
-where
-    I: IntoIterator<Item = &'a mut f64>,
-{
-    method.adjust_with_n(p, n)
-}
-
 //! Multiple-testing p-value adjustment matching R's `stats::p.adjust`.
 //!
 //! `padjust` provides `#![no_std]`-compatible (with `alloc`) in-place
@@ -144,6 +75,75 @@ mod algorithms;
 mod error;
 
 pub use crate::error::Error;
+
+/// Adjusts p-values in place for multiple comparisons using `method`.
+///
+/// Equivalent to [`method.adjust(p)`](Method::adjust). Accepts any iterator
+/// yielding `&mut f64` (`&mut [f64]`, `&mut Vec<f64>`, `&mut [f64; N]`, mapped
+/// fields, etc.). The number of comparisons `n` defaults to the count of
+/// non-`NaN` values, and `NaN` entries are left untouched.
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidPValue`] if any non-`NaN` entry is outside
+/// `[0.0, 1.0]` (including `±inf`). On error, no elements are modified.
+///
+/// # Examples
+///
+/// ```
+/// use padjust::{Method, adjust};
+///
+/// # fn main() -> Result<(), padjust::Error> {
+/// let mut p = [0.01, f64::NAN, 0.04];
+/// adjust(&mut p, Method::Bonferroni)?;
+/// assert!((p[0] - 0.02).abs() < 1e-12);
+/// assert!(p[1].is_nan());
+/// assert!((p[2] - 0.08).abs() < 1e-12);
+/// # Ok(())
+/// # }
+/// ```
+#[inline]
+pub fn adjust<'a, I>(p: I, method: Method) -> Result<(), Error>
+where
+    I: IntoIterator<Item = &'a mut f64>,
+{
+    method.adjust(p)
+}
+
+/// Adjusts p-values in place for multiple comparisons using `method` and an
+/// explicit total number of comparisons `n`.
+///
+/// Equivalent to [`method.adjust_with_n(p, n)`](Method::adjust_with_n). `n`
+/// may be greater than the number of non-`NaN` values yielded by `p`, and
+/// `NaN` entries are left untouched.
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidPValue`] if any non-`NaN` entry is outside
+/// `[0.0, 1.0]` (including `±inf`), or [`Error::InvalidCount`] if `n` is
+/// smaller than the number of non-`NaN` values in `p`. On error, no elements
+/// are modified.
+///
+/// # Examples
+///
+/// ```
+/// use padjust::{Method, adjust_with_n};
+///
+/// # fn main() -> Result<(), padjust::Error> {
+/// let mut p = [0.01, 0.04];
+/// adjust_with_n(&mut p, Method::Holm, 5)?;
+/// assert!((p[0] - 0.05).abs() < 1e-12);
+/// assert!((p[1] - 0.16).abs() < 1e-12);
+/// # Ok(())
+/// # }
+/// ```
+#[inline]
+pub fn adjust_with_n<'a, I>(p: I, method: Method, n: usize) -> Result<(), Error>
+where
+    I: IntoIterator<Item = &'a mut f64>,
+{
+    method.adjust_with_n(p, n)
+}
 
 /// Multiple-testing p-value adjustment method.
 ///
