@@ -18,7 +18,7 @@ fn generate_pvalues(len: usize) -> Vec<f64> {
     out
 }
 
-fn bench_adjust(c: &mut Criterion) {
+fn bench_padjust(c: &mut Criterion) {
     let methods = [
         Method::Bonferroni,
         Method::Holm,
@@ -30,7 +30,7 @@ fn bench_adjust(c: &mut Criterion) {
 
     for &size in &[100_usize, 1_000, 10_000, 100_000] {
         let input = generate_pvalues(size);
-        let mut group = c.benchmark_group(format!("adjust_{size}"));
+        let mut group = c.benchmark_group(format!("padjust_{size}"));
         for method in methods {
             group.bench_with_input(
                 BenchmarkId::from_parameter(method.as_str()),
@@ -51,5 +51,5 @@ fn bench_adjust(c: &mut Criterion) {
     }
 }
 
-criterion_group!(benches, bench_adjust);
+criterion_group!(benches, bench_padjust);
 criterion_main!(benches);

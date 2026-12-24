@@ -21,7 +21,7 @@ criterion = "0.5"
 proptest = "1"
 
 [[bench]]
-name = "adjust"
+name = "padjust"
 harness = false
 
 [lints.rust]
