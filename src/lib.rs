@@ -5,8 +5,7 @@
 //!
 //! - **Iterator input**: [`adjust`] and [`adjust_with_n`] accept any
 //!   `IntoIterator<Item = &mut T>` where `T: Float` (`f32` or `f64`), including
-//!   `&mut [f64]`, `&mut [f32]`, `&mut Vec<f64>`, `&mut [f64; N]`, and mapped
-//!   struct fields such as `values.iter_mut().map(|v| &mut v.p)`.
+//!   `&mut [f64]`, `&mut [f32]`, `&mut Vec<f64>`, and `&mut [f64; N]`.
 //! - **`NaN` handling**: `NaN` values are left untouched and excluded from
 //!   adjustment. When `n` is omitted, it defaults to the number of **non-`NaN`**
 //!   values (matching R's `n = length(p)` after filtering `!is.na(p)`).
@@ -49,13 +48,6 @@
 //! adjust(&mut p32, Method::BH)?;
 //! assert!((p32[0] - 0.02).abs() < 1e-6);
 //! assert!((p32[1] - 0.04).abs() < 1e-6);
-//!
-//! // Adjust struct fields in place:
-//! struct PValue { p: f64 }
-//! let mut values = [PValue { p: 0.01 }, PValue { p: 0.04 }];
-//! adjust(values.iter_mut().map(|v| &mut v.p), Method::BH)?;
-//! assert!((values[0].p - 0.02).abs() < 1e-12);
-//! assert!((values[1].p - 0.04).abs() < 1e-12);
 //! # Ok(())
 //! # }
 //! ```
@@ -83,9 +75,9 @@ pub use crate::float::Float;
 ///
 /// Equivalent to [`method.adjust(p)`](Method::adjust). Accepts any iterator
 /// yielding `&mut T` where `T: Float` (`f32` or `f64`), including `&mut [f64]`,
-/// `&mut [f32]`, `&mut Vec<f64>`, `&mut [f64; N]`, mapped fields, etc. The
-/// number of comparisons `n` defaults to the count of non-`NaN` values, and
-/// `NaN` entries are left untouched.
+/// `&mut [f32]`, `&mut Vec<f64>`, and `&mut [f64; N]`. The number of
+/// comparisons `n` defaults to the count of non-`NaN` values, and `NaN`
+/// entries are left untouched.
 ///
 /// # Errors
 ///
@@ -233,9 +225,8 @@ impl Method {
     /// Adjusts p-values in place with `n` defaulting to the non-`NaN` count.
     ///
     /// Accepts any iterator yielding `&mut T` where `T: Float` (`f32` or
-    /// `f64`), including `&mut [f64]`, `&mut [f32]`, `&mut Vec<f64>`,
-    /// `&mut [f64; N]`, or mapped fields like `values.iter_mut().map(|v| &mut v.p)`.
-    /// `NaN` entries are left untouched.
+    /// `f64`), including `&mut [f64]`, `&mut [f32]`, `&mut Vec<f64>`, and
+    /// `&mut [f64; N]`. `NaN` entries are left untouched.
     ///
     /// # Errors
     ///

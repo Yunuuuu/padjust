@@ -3,7 +3,7 @@
 Multiple-testing p-value adjustment in Rust.
 
 - **`no_std` compatible**.
-- **Minimal in-place iterator API**: just `adjust` and `adjust_with_n`, accepting any `IntoIterator<Item = &mut T>` for `f32` and `f64` (`&mut [f64]`, `&mut [f32]`, `&mut Vec<f64>`, mapped struct fields, etc.).
+- **Minimal in-place iterator API**: just `adjust` and `adjust_with_n`, accepting any `IntoIterator<Item = &mut T>` for `f32` and `f64` (`&mut [f64]`, `&mut [f32]`, `&mut Vec<f64>`, etc.).
 - **R parity**: methods shared with R's `stats::p.adjust` match its results and `NaN` handling.
 
 ## Methods
@@ -24,13 +24,12 @@ Multiple-testing p-value adjustment in Rust.
 use padjust::{Method, adjust, adjust_with_n};
 
 // Adjust in place with `n` defaulting to the number of non-NaN values
-let mut p = [0.001, 0.01, 0.04, 0.2];
+let mut p = [0.001_f64, 0.01, 0.04, 0.2];
 adjust(&mut p, Method::BH).unwrap(); // or: Method::BH.adjust(&mut p)
 
-// Adjust struct fields directly in place via an iterator
-struct PValue { p: f64 }
-let mut values = [PValue { p: 0.01 }, PValue { p: 0.04 }];
-adjust(values.iter_mut().map(|v| &mut v.p), Method::BH).unwrap();
+// Also works with `f32`
+let mut p32 = [0.01_f32, 0.04];
+adjust(&mut p32, Method::BH).unwrap();
 
 // Explicit total number of comparisons `n` (>= count of non-NaN values)
 let mut subset = [0.01, 0.05];
