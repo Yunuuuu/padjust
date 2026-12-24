@@ -3,7 +3,7 @@ name = "padjust"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
-description = "Multiple-testing p-value adjustment with exact parity to R's stats::p.adjust"
+description = "Multiple-testing p-value adjustment in Rust"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
 keywords = ["statistics", "p-value", "multiple-testing", "fdr", "bonferroni"]
@@ -25,7 +25,6 @@ name = "padjust"
 harness = false
 
 [lints.rust]
-unsafe_code = "forbid"
 missing_debug_implementations = "warn"
 unreachable_pub = "warn"
 
