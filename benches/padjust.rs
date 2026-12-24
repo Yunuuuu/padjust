@@ -1,7 +1,30 @@
 use core::hint::black_box;
+use std::env;
 
-use criterion::{BatchSize, BenchmarkId, Criterion, criterion_group, criterion_main};
+use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use padjust::{Method, adjust};
+
+const DEFAULT_SIZES: &[usize] = &[100, 1_000, 10_000, 100_000];
+
+fn bench_sizes() -> Vec<usize> {
+    let Ok(raw) = env::var("PADJUST_BENCH_SIZES") else {
+        return DEFAULT_SIZES.to_vec();
+    };
+    let sizes: Vec<usize> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            s.parse::<usize>()
+                .unwrap_or_else(|e| panic!("invalid size {s:?} in PADJUST_BENCH_SIZES: {e}"))
+        })
+        .collect();
+    assert!(
+        !sizes.is_empty(),
+        "PADJUST_BENCH_SIZES must contain at least one size"
+    );
+    sizes
+}
 
 fn generate_pvalues(len: usize) -> Vec<f64> {
     // Deterministic xorshift64* PRNG producing uniform values in (0, 1].
@@ -28,27 +51,24 @@ fn bench_padjust(c: &mut Criterion) {
         Method::BY,
     ];
 
-    for &size in &[100_usize, 1_000, 10_000, 100_000] {
+    let mut group = c.benchmark_group("padjust");
+    for size in bench_sizes() {
         let input = generate_pvalues(size);
-        let mut group = c.benchmark_group(format!("padjust_{size}"));
+        group.throughput(Throughput::Elements(size as u64));
         for method in methods {
-            group.bench_with_input(
-                BenchmarkId::from_parameter(method.as_str()),
-                &input,
-                |b, p| {
-                    b.iter_batched(
-                        || p.clone(),
-                        |mut buf| {
-                            adjust(black_box(&mut buf), method).expect("valid p-values");
-                            buf
-                        },
-                        BatchSize::SmallInput,
-                    );
-                },
-            );
+            group.bench_with_input(BenchmarkId::new(method.as_str(), size), &input, |b, p| {
+                b.iter_batched(
+                    || p.clone(),
+                    |mut buf| {
+                        adjust(black_box(&mut buf), method).expect("valid p-values");
+                        buf
+                    },
+                    BatchSize::SmallInput,
+                );
+            });
         }
-        group.finish();
     }
+    group.finish();
 }
 
 criterion_group!(benches, bench_padjust);
