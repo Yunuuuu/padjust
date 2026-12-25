@@ -1,5 +1,3 @@
-use core::f64::consts::SQRT_2;
-
 use crate::{Error, Float};
 
 use super::{apply_sorted_iter, min_non_nan};
@@ -59,7 +57,7 @@ fn harmonic_asymptotic(n: usize) -> f64 {
     let bits = x.to_bits();
     let mut exp = ((bits >> 52) as i32) - 1023;
     let mut m = f64::from_bits((bits & ((1_u64 << 52) - 1)) | (1023_u64 << 52));
-    if m >= SQRT_2 {
+    if m >= core::f64::consts::SQRT_2 {
         m *= 0.5;
         exp += 1;
     }
