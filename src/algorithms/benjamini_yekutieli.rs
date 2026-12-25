@@ -15,8 +15,9 @@ fn benjamini_yekutieli_impl<T: Float>(slots: &mut [&mut T], n: usize) {
 
     let lp = slots.len();
     let mut running_min = 1.0_f64;
+    // Benjamini & Yekutieli (2001): reverse cumulative min of `(qn / rank) * p`,
+    // capped at `1.0`, where `qn = harmonic_number(n) * n`.
     for (step, slot) in slots.iter_mut().rev().enumerate() {
-        // Benjamini & Yekutieli (2001): adj_(k) = min(1, min_{r >= k} (H_n * n / r) * p_(r))
         let rank = (lp - step) as f64;
         let p: f64 = (**slot).into();
         running_min = min_non_nan(running_min, (qn / rank) * p);

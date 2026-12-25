@@ -15,7 +15,7 @@ where
 }
 
 fn bonferroni_elementwise_impl<T: Float>(p: &mut [T], n: usize, non_nan_len: usize) {
-    // adj_i = min(1, n * p_i)
+    // Bonferroni: scale each non-NaN value in `p` by `n`, capped at `1.0`.
     let nf = n as f64;
     if non_nan_len == p.len() {
         for x in p.iter_mut() {
@@ -33,7 +33,7 @@ fn bonferroni_elementwise_impl<T: Float>(p: &mut [T], n: usize, non_nan_len: usi
 }
 
 fn bonferroni_impl<T: Float>(slots: &mut [&mut T], n: usize) {
-    // adj_i = min(1, n * p_i)
+    // Bonferroni: scale each value in `slots` by `n`, capped at `1.0`.
     let nf = n as f64;
     for slot in slots.iter_mut() {
         let p: f64 = (**slot).into();

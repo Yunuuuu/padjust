@@ -11,7 +11,7 @@ where
 }
 
 fn holm_impl<T: Float>(slots: &mut [&mut T], n: usize) {
-    // Holm (1979): adj_(k) = min(1, max_{r <= k} (n - r + 1) * p_(r))
+    // Holm (1979): step-down cumulative max of `factor * p` (`factor = n - step`), capped at `1.0`.
     let mut running_max = 0.0_f64;
     for (step, slot) in slots.iter_mut().enumerate() {
         let factor = (n - step) as f64;

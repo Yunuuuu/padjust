@@ -14,7 +14,7 @@ fn holm_sidak_impl<T: Float>(slots: &mut [&mut T], n: usize) {
     if n <= 1 {
         return;
     }
-    // Holm–Šidák: adj_(k) = min(1, max_{r <= k} (1 - (1 - p_(r))^(n - r + 1)))
+    // Holm–Šidák: step-down cumulative max of `1 - (1 - p)^exp` (`exp = n - step`).
     let mut running_max = 0.0_f64;
     for (step, slot) in slots.iter_mut().enumerate() {
         let exp = n - step;
