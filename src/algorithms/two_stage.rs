@@ -13,18 +13,6 @@ where
     apply_sorted_iter(iter, explicit_n, two_stage_impl::<T, BKY>)
 }
 
-#[inline]
-fn product_with_error(x: f64, y: f64) -> (f64, f64) {
-    const MASK: u64 = u64::MAX << f64::MANTISSA_DIGITS.div_ceil(2);
-    let x_hi = f64::from_bits(x.to_bits() & MASK);
-    let y_hi = f64::from_bits(y.to_bits() & MASK);
-    let x_lo = x - x_hi;
-    let y_lo = y - y_hi;
-    let product = x * y;
-    let error = ((x_hi * y_hi - product) + x_lo * y_hi + x_hi * y_lo) + x_lo * y_lo;
-    (product, error)
-}
-
 fn two_stage_impl<T: Float, const BKY: bool>(slots: &mut [&mut T], n: usize) {
     let nf = n as f64;
     let rejection_level = |p: f64, count: f64, rank: f64| {
@@ -75,6 +63,18 @@ fn two_stage_impl<T: Float, const BKY: bool>(slots: &mut [&mut T], n: usize) {
         min_level = min_non_nan(min_level, second);
         *slots[i] = T::from_f64(min_level);
     }
+}
+
+#[inline]
+fn product_with_error(x: f64, y: f64) -> (f64, f64) {
+    const MASK: u64 = u64::MAX << f64::MANTISSA_DIGITS.div_ceil(2);
+    let x_hi = f64::from_bits(x.to_bits() & MASK);
+    let y_hi = f64::from_bits(y.to_bits() & MASK);
+    let x_lo = x - x_hi;
+    let y_lo = y - y_hi;
+    let product = x * y;
+    let error = ((x_hi * y_hi - product) + x_lo * y_hi + x_hi * y_lo) + x_lo * y_lo;
+    (product, error)
 }
 
 #[cfg(test)]
