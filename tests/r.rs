@@ -1,12 +1,11 @@
 //! Live differential integration test against a locally installed `Rscript`
-//! (`stats::p.adjust`, base R `log1p`/`expm1`, and Bioconductor `qvalue::qvalue`).
+//! using `stats::p.adjust` and the Bioconductor packages `multtest` and `qvalue`.
 
 use std::process::Command;
 
 use padjust::{Method, Pi0};
 
 const R_SCRIPT: &str = r#"
-suppressPackageStartupMessages(library(qvalue))
 set.seed(2026)
 cases <- list(
   list(name="uniform_50", p=runif(50), n=50),
@@ -18,98 +17,50 @@ cases <- list(
   list(name="subnormals", p=c(5e-324, 5e-324, 1e-323, 1.5e-323, 2e-323, 3e-323), n=10),
   list(name="large_1000", p=rbeta(1000, 0.4, 4), n=1000),
   list(name="large_mixture_1000", p=c(rbeta(300, 0.2, 5), runif(700)), n=1000),
+  list(name="hommel_equal", p=rep(0.8, 3), n=3),
   list(name="hommel_threshold", p=c(0.00101, rep(0.021, 20), rep(0.041, 20), rep(1, 9)), n=50),
   list(name="smoother_empty_tail", p=c(0.75, 0.75), n=2)
 )
 
-r_sidak <- function(p, n) {
-  out <- p
-  ok <- !is.na(p)
-  if (n > 1 && any(ok)) {
-    out[ok] <- pmin(1, -expm1(n * log1p(-p[ok])))
+alphas <- c(0.01, 0.05, 0.1)
+for (case in cases) {
+  ok <- !is.na(case$p)
+  observed <- case$p[ok]
+  padded <- c(observed, rep(1, case$n - length(observed)))
+  refs <- list()
+
+  for (method in c("bonferroni", "holm", "hochberg", "hommel", "BH", "BY", "none")) {
+    refs[[method]] <- stats::p.adjust(observed, method, n=case$n)
   }
-  out
-}
 
-r_holm_sidak <- function(p, n) {
-  out <- p
-  ok <- !is.na(p)
-  lp <- sum(ok)
-  if (n > 1 && lp > 0) {
-    po <- p[ok]
-    o <- order(po)
-    ro <- order(o)
-    exps <- n - seq_len(lp) + 1
-    scaled <- ifelse(exps == 1, po[o], pmin(1, -expm1(exps * log1p(-po[o]))))
-    adj <- pmin(1, cummax(scaled))
-    out[ok] <- adj[ro]
+  mt <- multtest::mt.rawp2adjp(padded, proc=c("SidakSS", "SidakSD", "TSBH"), alpha=alphas)
+  adj <- mt$adjp[order(mt$index), ]
+  refs[["sidak"]] <- adj[, "SidakSS"]
+  refs[["holm-sidak"]] <- adj[, "SidakSD"]
+
+  # multtest estimates the null count at alpha/(1+alpha). Compare decisions
+  # at that level for two-stage BH and at alpha for BKY.
+  for (alpha in alphas) {
+    level <- alpha / (1 + alpha)
+    rejected <- multtest::mt.reject(adj[, paste0("TSBH_", alpha)], level)$which
+    refs[[sprintf("tsbh@%.17g", level)]] <- rejected
+    refs[[sprintf("tsbky@%.17g", alpha)]] <- rejected
   }
-  out
-}
 
-# Bioconductor's grid estimators fail when no p-value reaches the last lambda.
-r_qvalue <- function(p, n, mode) {
-  out <- p
-  ok <- !is.na(p)
-  lp <- sum(ok)
-  if (lp == 0) return(out)
-  padded <- c(p[ok], rep(1.0, n - lp))
-  if (max(padded) < 0.95 && mode %in% c("smoother", "bootstrap")) {
-    return(p.adjust(p, method = "BH", n = n))
+  refs[["qvalue-lambda05"]] <- qvalue::qvalue(padded, lambda=0.5, lfdr.out=FALSE)$qvalues
+  refs[["qvalue-fixed06"]] <- qvalue::qvalue(padded, pi0=0.6, lfdr.out=FALSE)$qvalues
+  # qvalue requires observations in the last grid interval.
+  if (max(padded) >= 0.95) {
+    refs[["qvalue-bootstrap"]] <- qvalue::qvalue(padded, pi0.method="bootstrap", lfdr.out=FALSE)$qvalues
+    refs[["qvalue-smoother"]] <- qvalue::qvalue(padded, pi0.method="smoother", lfdr.out=FALSE)$qvalues
   }
-  res <- switch(
-    mode,
-    "bootstrap" = qvalue::qvalue(padded, pi0.method = "bootstrap", lfdr.out = FALSE)$qvalues,
-    "smoother"  = qvalue::qvalue(padded, pi0.method = "smoother",  lfdr.out = FALSE)$qvalues,
-    "lambda05"  = qvalue::qvalue(padded, lambda = 0.5,             lfdr.out = FALSE)$qvalues,
-    "fixed06"   = qvalue::qvalue(padded, pi0 = 0.6,                lfdr.out = FALSE)$qvalues
-  )
-  out[ok] <- res[seq_len(lp)]
-  out
-}
 
-r_twostage <- function(p, n, bky) {
-  ok <- !is.na(p)
-  lp <- sum(ok)
-  if (lp == 0) return(p)
-  bh <- p.adjust(p[ok], method = "BH", n = n)
-  first <- c(0, sort(bh))
-  adjusted <- vapply(bh, function(b) {
-    min(pmax(first, b * (n - (0:lp)) / n))
-  }, numeric(1))
-  if (bky) adjusted <- pmin(1, adjusted / (1 - adjusted))
-  p[ok] <- adjusted
-  p
-}
-
-padjust_methods <- c("bonferroni", "holm", "hochberg", "hommel", "BH", "BY", "none")
-extra_methods <- c(
-  "sidak", "holm-sidak",
-  "qvalue-bootstrap", "qvalue-smoother", "qvalue-lambda05", "qvalue-fixed06",
-  "tsbh", "tsbky"
-)
-
-fmt <- function(x) paste(sprintf("%.17g", x), collapse=",")
-for (c in cases) {
-  for (m in padjust_methods) {
-    res <- p.adjust(c$p, method=m, n=c$n)
-    cat(sprintf("CASE|%s|%s|%d|%s|%s\n", c$name, m, c$n, fmt(c$p), fmt(res)))
-  }
-  for (m in extra_methods) {
-    res <- switch(
-      m,
-      "sidak" = r_sidak(c$p, c$n),
-      "holm-sidak" = r_holm_sidak(c$p, c$n),
-      "qvalue-bootstrap" = r_qvalue(c$p, c$n, "bootstrap"),
-      "qvalue-smoother" = r_qvalue(c$p, c$n, "smoother"),
-      "qvalue-lambda05" = r_qvalue(c$p, c$n, "lambda05"),
-      "qvalue-fixed06" = r_qvalue(c$p, c$n, "fixed06"),
-      "tsbh" = r_twostage(c$p, c$n, FALSE),
-      "tsbky" = r_twostage(c$p, c$n, TRUE)
-    )
-    if (!is.null(res)) {
-      cat(sprintf("CASE|%s|%s|%d|%s|%s\n", c$name, m, c$n, fmt(c$p), fmt(res)))
-    }
+  input <- paste(sprintf("%.17g", case$p), collapse=",")
+  for (method in names(refs)) {
+    expected <- case$p
+    expected[ok] <- refs[[method]][seq_along(observed)]
+    output <- paste(sprintf("%.17g", expected), collapse=",")
+    cat(sprintf("CASE|%s|%s|%d|%s|%s\n", case$name, method, case$n, input, output))
   }
 }
 "#;
@@ -125,9 +76,7 @@ fn parse_r_float(s: &str) -> f64 {
 
 fn parse_test_method(label: &str) -> Method {
     match label {
-        #[cfg(feature = "std")]
         "sidak" => Method::Sidak,
-        #[cfg(feature = "std")]
         "holm-sidak" => Method::HolmSidak,
         "qvalue-bootstrap" => Method::QValue(Pi0::bootstrap()),
         "qvalue-smoother" => Method::QValue(Pi0::smoother()),
@@ -140,12 +89,12 @@ fn parse_test_method(label: &str) -> Method {
 }
 
 /// Live differential test against a locally installed `Rscript` (with the
-/// Bioconductor `qvalue` package).
+/// Bioconductor `multtest` and `qvalue` packages).
 ///
 /// Ignored by default so `cargo test` has no external runtime dependency.
 /// Run explicitly with: `cargo test --test r -- --ignored`
 #[test]
-#[ignore = "requires local Rscript and Bioconductor qvalue package"]
+#[ignore = "requires Rscript and Bioconductor multtest and qvalue"]
 fn live_differential_parity_with_r() {
     let output = Command::new("Rscript")
         .args(["-e", R_SCRIPT])
@@ -167,11 +116,10 @@ fn live_differential_parity_with_r() {
         let parts: Vec<&str> = rest.split('|').collect();
         assert_eq!(parts.len(), 5, "malformed R output line: {line:?}");
         let name = parts[0];
-        let label = parts[1];
-        #[cfg(not(feature = "std"))]
-        if matches!(label, "sidak" | "holm-sidak") {
-            continue;
-        }
+        let (label, level) = match parts[1].split_once('@') {
+            Some((method, alpha)) => (method, Some(alpha.parse::<f64>().expect("valid alpha"))),
+            None => (parts[1], None),
+        };
         let method = parse_test_method(label);
         let n: usize = parts[2].parse().expect("valid n");
         let mut input: Vec<f64> = parts[3].split(',').map(parse_r_float).collect();
@@ -183,10 +131,16 @@ fn live_differential_parity_with_r() {
         for (i, (&got, &want)) in input.iter().zip(expected.iter()).enumerate() {
             if want.is_nan() {
                 assert!(got.is_nan(), "{name}/{label}[{i}]: expected NaN, got {got}");
+            } else if let Some(alpha) = level {
+                assert!(
+                    got.is_finite() && (got <= alpha) == (want > 0.0),
+                    "{name}/{label}[{i}] at {alpha}: got {got:?}, expected rejection {want}"
+                );
             } else if method == Method::Hommel {
-                assert_eq!(
-                    got.to_bits(),
-                    want.to_bits(),
+                // R multiplies and divides the largest p-value by the same
+                // group size. Rounding can make `want` and `got` adjacent f64 values.
+                assert!(
+                    got.to_bits().abs_diff(want.to_bits()) <= 1,
                     "{name}/{label}[{i}]: got {got:?}, want {want:?}"
                 );
             } else {
@@ -201,12 +155,13 @@ fn live_differential_parity_with_r() {
         checked_cases += 1;
     }
 
-    #[cfg(feature = "std")]
-    assert_eq!(checked_cases, 11 * 15, "unexpected checked case count");
-    #[cfg(not(feature = "std"))]
+    // Seven stats methods, two Sidak methods, two fixed qvalue settings and six
+    // two-stage decisions per input. Seven inputs also support both qvalue grid
+    // estimators.
+    let per_case = 7 + 2 + 2 + 6;
     assert_eq!(
         checked_cases,
-        11 * 13,
-        "unexpected no_std checked case count"
+        12 * per_case + 7 * 2,
+        "unexpected case count"
     );
 }

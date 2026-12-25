@@ -1,25 +1,29 @@
 # padjust
 
-Adjust p-values for multiple testing in Rust. `padjust` works in place on slices and iterators of mutable references.
-All methods compute in `f64` and round `f32` results only on write-back.
+`padjust` is a Rust library for multiple testing correction. Its primary goal
+is to compute adjusted p-values as accurately as possible while maintaining
+high performance.
+
+All methods work in place on slices or iterators of mutable references.
+They compute in `f64` and round `f32` results only on write-back.
 On slices, `Bonferroni`, `Sidak`, and `None` need no heap allocation.
 
 ## Methods
 
-| Variant                      | Controls | Time complexity | Feature         |
-| ---------------------------- | -------- | --------------- | --------------- |
-| `Method::Bonferroni`         | FWER     | $O(n)$          | `no_std`        |
-| `Method::Sidak`              | FWER     | $O(n)$          | `std` (default) |
-| `Method::Holm`               | FWER     | $O(n \log n)$   | `no_std`        |
-| `Method::HolmSidak`          | FWER     | $O(n \log n)$   | `std` (default) |
-| `Method::Hochberg`           | FWER     | $O(n \log n)$   | `no_std`        |
-| `Method::Hommel`             | FWER     | $O(n \log n)$<br>$O(n^2)$ (worst case) | `no_std`        |
-| `Method::BenjaminiHochberg`  | FDR      | $O(n \log n)$   | `no_std`        |
-| `Method::BenjaminiYekutieli` | FDR      | $O(n \log n)$   | `no_std`        |
-| `Method::QValue(Pi0)`        | FDR      | $O(n \log n)$   | `no_std`        |
-| `Method::TwoStageBH`         | FDR      | $O(n \log n)$   | `no_std`        |
-| `Method::TwoStageBKY`        | FDR      | $O(n \log n)$   | `no_std`        |
-| `Method::None`               | —        | $O(n)$          | `no_std`        |
+| Variant                      | Controls | Time complexity                        |
+| ---------------------------- | -------- | -------------------------------------- |
+| `Method::Bonferroni`         | FWER     | $O(n)$                                 |
+| `Method::Sidak`              | FWER     | $O(n \log n)$                          |
+| `Method::Holm`               | FWER     | $O(n \log n)$                          |
+| `Method::HolmSidak`          | FWER     | $O(n \log n)$                          |
+| `Method::Hochberg`           | FWER     | $O(n \log n)$                          |
+| `Method::Hommel`             | FWER     | $O(n \log n)$<br>$O(n^2)$ (worst case) |
+| `Method::BenjaminiHochberg`  | FDR      | $O(n \log n)$                          |
+| `Method::BenjaminiYekutieli` | FDR      | $O(n \log n)$                          |
+| `Method::QValue(Pi0)`        | FDR      | $O(n \log n)$                          |
+| `Method::TwoStageBH`         | FDR      | $O(n \log n)$                          |
+| `Method::TwoStageBKY`        | FDR      | $O(n \log n)$                          |
+| `Method::None`               | —        | $O(n)$                                 |
 
 ## Usage
 
@@ -56,13 +60,7 @@ Methods shared with R's `stats::p.adjust` agree up to floating-point rounding.
 
 ## `no_std`
 
-Disable default features to use `padjust` with `alloc` and Rust 1.85 or later.
-Only `Sidak` and `HolmSidak` require `std`.
-
-```toml
-[dependencies]
-padjust = { version = "0.1", default-features = false }
-```
+`padjust` is `#![no_std]` (requiring `alloc`) out of the box on Rust 1.85 or later, with all methods available without extra feature flags.
 
 ## License
 

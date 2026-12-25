@@ -1,0 +1,757 @@
+use core::cmp::Ordering;
+use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
+
+/// Double-double floating-point number represented as `hi + lo`, where `lo`
+/// carries a correction to `hi` for subsequent arithmetic.
+///
+/// See [Muller & Rideau (2022), Definition 2.1](https://doi.org/10.1145/3484514).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct TwoFloat {
+    hi: f64,
+    lo: f64,
+}
+
+impl TwoFloat {
+    pub(crate) const ZERO: Self = Self { hi: 0.0, lo: 0.0 };
+    pub(crate) const ONE: Self = Self { hi: 1.0, lo: 0.0 };
+
+    /// Creates a `TwoFloat` from normalized components where `hi` is the
+    /// rounded `f64` value of `hi + lo`.
+    #[inline]
+    const fn new(hi: f64, lo: f64) -> Self {
+        Self { hi, lo }
+    }
+
+    /// Returns the high component without applying the correction in `lo`.
+    #[inline]
+    pub(crate) const fn hi(&self) -> f64 {
+        self.hi
+    }
+
+    #[inline]
+    pub(crate) const fn lo(&self) -> f64 {
+        self.lo
+    }
+
+    /// Knuth's `TwoSum` returns the rounded sum `x + y` and the part lost to
+    /// rounding.
+    ///
+    /// See [Ogita, Rump & Oishi (2005), Algorithm 3.1](https://doi.org/10.1137/030601818).
+    #[inline]
+    pub(crate) const fn new_add(x: f64, y: f64) -> Self {
+        let sum = x + y;
+        let y_virtual = sum - x;
+        let error = (x - (sum - y_virtual)) + (y - y_virtual);
+        Self { hi: sum, lo: error }
+    }
+
+    #[inline]
+    pub(crate) const fn new_sub(x: f64, y: f64) -> Self {
+        Self::new_add(x, -y)
+    }
+
+    /// Returns `x * y` and an estimate of the part lost to rounding.
+    ///
+    /// This variant of Dekker's method uses `MASK` to split `x` and `y` into
+    /// high and low parts without requiring
+    /// [fused multiply-add (FMA)](https://doc.rust-lang.org/std/primitive.f64.html#method.mul_add),
+    /// where `x.mul_add(y, -product)` rounds `x * y - product` only once.
+    ///
+    /// See [Ogita, Rump & Oishi (2005), Algorithms 3.3 and 3.5](https://doi.org/10.1137/030601818).
+    #[inline]
+    pub(crate) const fn new_mul(x: f64, y: f64) -> Self {
+        const MASK: u64 = u64::MAX << f64::MANTISSA_DIGITS.div_ceil(2);
+        let x_hi = f64::from_bits(x.to_bits() & MASK);
+        let y_hi = f64::from_bits(y.to_bits() & MASK);
+        let x_lo = x - x_hi;
+        let y_lo = y - y_hi;
+        let product = x * y;
+        let error = ((x_hi * y_hi - product) + x_lo * y_hi + x_hi * y_lo) + x_lo * y_lo;
+        Self {
+            hi: product,
+            lo: error,
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn new_div(x: f64, y: f64) -> Self {
+        let q = x / y;
+        if q.abs() < f64::MIN_POSITIVE || !q.is_finite() {
+            return Self { hi: q, lo: 0.0 };
+        }
+        let product = Self::new_mul(q, y);
+        let remainder = (x - product.hi) - product.lo;
+        Self::new_add(q, remainder / y)
+    }
+
+    #[inline]
+    pub(crate) const fn neg(self) -> Self {
+        Self {
+            hi: -self.hi,
+            lo: -self.lo,
+        }
+    }
+
+    /// Adds two `TwoFloat` values (`SloppyDWPlusDW`).
+    ///
+    /// With unit roundoff `u = 2^-53`, the relative error is at most `~3u^2`
+    /// (~104 bits) when `self` and `rhs` have the same sign. Under severe
+    /// opposite-sign cancellation (`self.hi + rhs.hi` near zero),
+    /// `sum.lo + self.lo + rhs.lo` rounds in plain `f64`, so the `O(u^2)`
+    /// relative error bound no longer holds and precision can drop toward
+    /// plain `f64` (53 bits).
+    ///
+    /// See [Joldes, Muller & Popescu (2017), Algorithm 5](https://doi.org/10.1145/3121432).
+    #[inline]
+    pub(crate) const fn add(self, rhs: Self) -> Self {
+        let sum = Self::new_add(self.hi, rhs.hi);
+        Self::new_add(sum.hi, sum.lo + self.lo + rhs.lo)
+    }
+
+    #[inline]
+    pub(crate) const fn sub(self, rhs: Self) -> Self {
+        self.add(rhs.neg())
+    }
+
+    #[inline]
+    pub(crate) const fn mul(self, rhs: Self) -> Self {
+        let product = Self::new_mul(self.hi, rhs.hi);
+        Self::new_add(product.hi, product.lo + self.hi * rhs.lo + self.lo * rhs.hi)
+    }
+
+    #[inline]
+    pub(crate) const fn div(self, rhs: Self) -> Self {
+        let q = self.hi / rhs.hi;
+        if q.abs() < f64::MIN_POSITIVE || !q.is_finite() {
+            return Self::new(q, 0.0);
+        }
+        let product = Self::new_mul(q, rhs.hi);
+        let remainder = (self.hi - product.hi) - product.lo + self.lo - q * rhs.lo;
+        Self::new_add(q, remainder / rhs.hi)
+    }
+
+    /// Raises `self` to an integer power `n` by binary exponentiation,
+    /// matching IEEE 754 special-value semantics.
+    #[allow(dead_code)]
+    #[inline]
+    pub(crate) const fn powi(self, n: i32) -> Self {
+        if n == 0 {
+            return Self::ONE;
+        }
+        let neg_result = self.hi.is_sign_negative() && (n & 1) != 0;
+        let signed_zero = Self::new(if neg_result { -0.0 } else { 0.0 }, 0.0);
+        let signed_inf = Self::new(
+            if neg_result {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            },
+            0.0,
+        );
+
+        if self.hi.is_nan() {
+            return Self::new(f64::NAN, 0.0);
+        }
+        if self.hi == 0.0 {
+            return if n > 0 { signed_zero } else { signed_inf };
+        }
+        if !self.hi.is_finite() {
+            return if n > 0 { signed_inf } else { signed_zero };
+        }
+        if n == 1 {
+            return self;
+        }
+
+        let base = if n < 0 { Self::ONE.div(self) } else { self };
+        if !base.hi.is_finite() {
+            return signed_inf;
+        }
+
+        let exp = n.unsigned_abs();
+        let mut bit = 1_u32 << (u32::BITS - 1 - exp.leading_zeros());
+        let mut acc = base;
+        bit >>= 1;
+        while bit > 0 {
+            acc = acc.mul(acc);
+            if !acc.hi.is_finite() {
+                return signed_inf;
+            }
+            if (exp & bit) != 0 {
+                acc = acc.mul(base);
+                if !acc.hi.is_finite() {
+                    return signed_inf;
+                }
+            }
+            bit >>= 1;
+        }
+        if acc.hi == 0.0 {
+            return signed_zero;
+        }
+        acc
+    }
+
+    /// Returns `ln(self)` to double-double precision (~104+ bits) for
+    /// `self > 0`, following IEEE 754 special values for non-positive and
+    /// non-finite inputs.
+    pub(crate) const fn ln(self) -> Self {
+        const LN2: TwoFloat = TwoFloat::new(core::f64::consts::LN_2, 2.319_046_813_846_299_6e-17);
+        const FRACTION_BITS: u32 = f64::MANTISSA_DIGITS - 1;
+        // Shifting by FRACTION_BITS normalizes the smallest subnormal.
+        // Keep two spare bits and subtract the same shift from the exponent below.
+        const SUBNORMAL_SHIFT: u32 = FRACTION_BITS + 2;
+        const SUBNORMAL_LIFT: f64 = 2_u64.pow(SUBNORMAL_SHIFT) as f64;
+
+        const fn pow2(e: i32) -> f64 {
+            f64::from_bits(((1023 + e).unsigned_abs() as u64) << FRACTION_BITS)
+        }
+
+        if self.hi.is_nan() || self.hi < 0.0 {
+            return Self::new(f64::NAN, 0.0);
+        }
+        if self.hi == 0.0 {
+            return Self::new(f64::NEG_INFINITY, 0.0);
+        }
+        if !self.hi.is_finite() {
+            return Self::new(f64::INFINITY, 0.0);
+        }
+
+        let (normal_hi, normal_lo, exp_offset) = if self.hi < f64::MIN_POSITIVE {
+            (
+                self.hi * SUBNORMAL_LIFT,
+                self.lo * SUBNORMAL_LIFT,
+                SUBNORMAL_SHIFT,
+            )
+        } else {
+            (self.hi, self.lo, 0)
+        };
+        let bits = normal_hi.to_bits();
+        let mut shift = ((bits >> FRACTION_BITS) as i32) - 1023;
+        let mut m_hi =
+            f64::from_bits((bits & ((1_u64 << FRACTION_BITS) - 1)) | (1023_u64 << FRACTION_BITS));
+        if m_hi >= core::f64::consts::SQRT_2 {
+            m_hi *= 0.5;
+            shift += 1;
+        }
+        // Split `2^-shift` into two normal powers of two so scaling `normal_lo`
+        // never overflows or underflows for any `-1022 <= shift <= 1024`.
+        let half = shift / 2;
+        let m_lo = (normal_lo * pow2(-half)) * pow2(-(shift - half));
+        let m = Self::new(m_hi, m_lo);
+        let exp = shift as f64 - exp_offset as f64;
+
+        // ln(self) = exp * ln(2) + ln(m). With `m` in `[sqrt(2)/2, sqrt(2))`,
+        // `|t| < 0.172`, so `t^20 / 21 < 2^-55` (f64 tail rounding error
+        // `< 2^-108`) and the omitted `t^40 / 41` term is `< 2^-107`.
+        let t = m.sub(Self::ONE).div(m.add(Self::ONE));
+        let t2 = t.mul(t);
+        let mut tail = 1.0 / 39.0;
+        let mut denom = 37.0;
+        while denom >= 21.0 {
+            tail = 1.0 / denom + t2.hi() * tail;
+            denom -= 2.0;
+        }
+        let mut poly = Self::new(tail, 0.0);
+        while denom >= 3.0 {
+            poly = Self::new_div(1.0, denom).add(t2.mul(poly));
+            denom -= 2.0;
+        }
+        let twice_t = t.add(t);
+        let ln_m = twice_t.add(twice_t.mul(t2).mul(poly));
+        LN2.mul(Self::new(exp, 0.0)).add(ln_m)
+    }
+}
+
+impl From<f64> for TwoFloat {
+    #[inline]
+    fn from(value: f64) -> Self {
+        Self { hi: value, lo: 0.0 }
+    }
+}
+
+impl PartialEq<f64> for TwoFloat {
+    #[inline]
+    fn eq(&self, other: &f64) -> bool {
+        *self == Self::from(*other)
+    }
+}
+
+impl PartialEq<TwoFloat> for f64 {
+    #[inline]
+    fn eq(&self, other: &TwoFloat) -> bool {
+        TwoFloat::from(*self) == *other
+    }
+}
+
+impl PartialOrd for TwoFloat {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        match self.hi.partial_cmp(&other.hi) {
+            Some(Ordering::Equal) => self.lo.partial_cmp(&other.lo),
+            ord => ord,
+        }
+    }
+
+    #[inline]
+    fn lt(&self, other: &Self) -> bool {
+        self.hi < other.hi || (self.hi <= other.hi && self.lo < other.lo)
+    }
+
+    #[inline]
+    fn le(&self, other: &Self) -> bool {
+        self.hi < other.hi || (self.hi <= other.hi && self.lo <= other.lo)
+    }
+
+    #[inline]
+    fn gt(&self, other: &Self) -> bool {
+        self.hi > other.hi || (self.hi >= other.hi && self.lo > other.lo)
+    }
+
+    #[inline]
+    fn ge(&self, other: &Self) -> bool {
+        self.hi > other.hi || (self.hi >= other.hi && self.lo >= other.lo)
+    }
+}
+
+impl PartialOrd<f64> for TwoFloat {
+    #[inline]
+    fn partial_cmp(&self, other: &f64) -> Option<Ordering> {
+        self.partial_cmp(&Self::from(*other))
+    }
+
+    #[inline]
+    fn lt(&self, other: &f64) -> bool {
+        *self < Self::from(*other)
+    }
+
+    #[inline]
+    fn le(&self, other: &f64) -> bool {
+        *self <= Self::from(*other)
+    }
+
+    #[inline]
+    fn gt(&self, other: &f64) -> bool {
+        *self > Self::from(*other)
+    }
+
+    #[inline]
+    fn ge(&self, other: &f64) -> bool {
+        *self >= Self::from(*other)
+    }
+}
+
+impl PartialOrd<TwoFloat> for f64 {
+    #[inline]
+    fn partial_cmp(&self, other: &TwoFloat) -> Option<Ordering> {
+        TwoFloat::from(*self).partial_cmp(other)
+    }
+
+    #[inline]
+    fn lt(&self, other: &TwoFloat) -> bool {
+        TwoFloat::from(*self) < *other
+    }
+
+    #[inline]
+    fn le(&self, other: &TwoFloat) -> bool {
+        TwoFloat::from(*self) <= *other
+    }
+
+    #[inline]
+    fn gt(&self, other: &TwoFloat) -> bool {
+        TwoFloat::from(*self) > *other
+    }
+
+    #[inline]
+    fn ge(&self, other: &TwoFloat) -> bool {
+        TwoFloat::from(*self) >= *other
+    }
+}
+
+impl Neg for TwoFloat {
+    type Output = Self;
+
+    #[inline]
+    fn neg(self) -> Self {
+        Self::neg(self)
+    }
+}
+
+impl Add for TwoFloat {
+    type Output = Self;
+
+    #[inline]
+    fn add(self, rhs: Self) -> Self {
+        Self::add(self, rhs)
+    }
+}
+
+impl Add<f64> for TwoFloat {
+    type Output = Self;
+
+    #[inline]
+    fn add(self, rhs: f64) -> Self {
+        // `DWPlusFP` (Joldes, Muller & Popescu 2017, Algorithm 4,
+        // https://doi.org/10.1145/3121432): with unit roundoff `u = 2^-53`,
+        // relative error is at most `~2u^2` (~105 bits). Under cancellation
+        // (`rhs ≈ -self.hi`), `self.hi + rhs` is exact by Sterbenz's lemma so
+        // `sum.lo == 0.0` and `sum.lo + self.lo` loses no precision.
+        let sum = Self::new_add(self.hi, rhs);
+        Self::new_add(sum.hi, sum.lo + self.lo)
+    }
+}
+
+impl Add<TwoFloat> for f64 {
+    type Output = TwoFloat;
+
+    #[inline]
+    fn add(self, rhs: TwoFloat) -> TwoFloat {
+        rhs + self
+    }
+}
+
+impl Sub for TwoFloat {
+    type Output = Self;
+
+    #[inline]
+    fn sub(self, rhs: Self) -> Self {
+        Self::sub(self, rhs)
+    }
+}
+
+impl Sub<f64> for TwoFloat {
+    type Output = Self;
+
+    #[inline]
+    fn sub(self, rhs: f64) -> Self {
+        self + -rhs
+    }
+}
+
+impl Sub<TwoFloat> for f64 {
+    type Output = TwoFloat;
+
+    #[inline]
+    fn sub(self, rhs: TwoFloat) -> TwoFloat {
+        -rhs + self
+    }
+}
+
+impl Mul for TwoFloat {
+    type Output = Self;
+
+    #[inline]
+    fn mul(self, rhs: Self) -> Self {
+        Self::mul(self, rhs)
+    }
+}
+
+impl Mul<f64> for TwoFloat {
+    type Output = Self;
+
+    #[inline]
+    fn mul(self, rhs: f64) -> Self {
+        let product = Self::new_mul(self.hi, rhs);
+        Self::new_add(product.hi, product.lo + self.lo * rhs)
+    }
+}
+
+impl Mul<TwoFloat> for f64 {
+    type Output = TwoFloat;
+
+    #[inline]
+    fn mul(self, rhs: TwoFloat) -> TwoFloat {
+        rhs * self
+    }
+}
+
+impl Div for TwoFloat {
+    type Output = Self;
+
+    #[inline]
+    fn div(self, rhs: Self) -> Self {
+        Self::div(self, rhs)
+    }
+}
+
+impl Div<f64> for TwoFloat {
+    type Output = Self;
+
+    #[inline]
+    fn div(self, rhs: f64) -> Self {
+        let q = self.hi / rhs;
+        if q.abs() < f64::MIN_POSITIVE || !q.is_finite() {
+            return Self::from(q);
+        }
+        let product = Self::new_mul(q, rhs);
+        let remainder = (self.hi - product.hi) - product.lo + self.lo;
+        Self::new_add(q, remainder / rhs)
+    }
+}
+
+impl Div<TwoFloat> for f64 {
+    type Output = TwoFloat;
+
+    #[inline]
+    fn div(self, rhs: TwoFloat) -> TwoFloat {
+        TwoFloat::from(self) / rhs
+    }
+}
+
+impl AddAssign for TwoFloat {
+    #[inline]
+    fn add_assign(&mut self, rhs: Self) {
+        *self = *self + rhs;
+    }
+}
+
+impl AddAssign<f64> for TwoFloat {
+    #[inline]
+    fn add_assign(&mut self, rhs: f64) {
+        *self = *self + rhs;
+    }
+}
+
+impl SubAssign for TwoFloat {
+    #[inline]
+    fn sub_assign(&mut self, rhs: Self) {
+        *self = *self - rhs;
+    }
+}
+
+impl SubAssign<f64> for TwoFloat {
+    #[inline]
+    fn sub_assign(&mut self, rhs: f64) {
+        *self = *self - rhs;
+    }
+}
+
+impl MulAssign for TwoFloat {
+    #[inline]
+    fn mul_assign(&mut self, rhs: Self) {
+        *self = *self * rhs;
+    }
+}
+
+impl MulAssign<f64> for TwoFloat {
+    #[inline]
+    fn mul_assign(&mut self, rhs: f64) {
+        *self = *self * rhs;
+    }
+}
+
+impl DivAssign for TwoFloat {
+    #[inline]
+    fn div_assign(&mut self, rhs: Self) {
+        *self = *self / rhs;
+    }
+}
+
+impl DivAssign<f64> for TwoFloat {
+    #[inline]
+    fn div_assign(&mut self, rhs: f64) {
+        *self = *self / rhs;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TwoFloat;
+
+    #[test]
+    fn arithmetic_preserves_rounding_residuals() {
+        assert_eq!(TwoFloat::default(), TwoFloat::ZERO);
+
+        let sum = TwoFloat::new_add(1.0, 1e-20);
+        assert_eq!(sum.hi().to_bits(), 1.0_f64.to_bits());
+        assert_eq!(sum.lo().to_bits(), 1e-20_f64.to_bits());
+        assert_eq!((sum - 1.0).hi().to_bits(), 1e-20_f64.to_bits());
+
+        let prod = TwoFloat::new_mul(0.3, 10.0);
+        assert!(prod < 3.0);
+        assert!(3.0 > prod);
+        assert_eq!(TwoFloat::from(3.0), 3.0);
+        assert!(PartialEq::eq(&3.0, &TwoFloat::from(3.0)));
+
+        let third = TwoFloat::new_div(1.0, 3.0);
+        assert_eq!((third * 3.0).hi().to_bits(), 1.0_f64.to_bits());
+
+        let neg_third = TwoFloat::new_div(-1.0, 3.0);
+        assert_eq!((neg_third * 3.0).hi().to_bits(), (-1.0_f64).to_bits());
+
+        let mut acc = TwoFloat::default();
+        acc += 1.0;
+        acc += TwoFloat::from(1e-20);
+        acc -= 1.0;
+        assert_eq!(acc.hi().to_bits(), 1e-20_f64.to_bits());
+        acc *= 3.0;
+        acc /= TwoFloat::from(3.0);
+        acc -= TwoFloat::from(1e-20);
+        assert_eq!(acc.hi().to_bits(), 0.0_f64.to_bits());
+        let mut scaled = TwoFloat::from(1.0);
+        scaled /= 3.0;
+        scaled *= TwoFloat::from(3.0);
+        assert_eq!(scaled.hi().to_bits(), 1.0_f64.to_bits());
+    }
+
+    #[test]
+    fn ordering_matches_partial_cmp_for_residuals_and_nans() {
+        use core::cmp::Ordering;
+
+        fn assert_order_consistent<A: Copy + PartialOrd<B>, B: Copy>(
+            lhs: A,
+            rhs: B,
+            expected: Option<Ordering>,
+        ) {
+            assert_eq!(lhs.partial_cmp(&rhs), expected);
+            assert_eq!(lhs.lt(&rhs), expected == Some(Ordering::Less));
+            assert_eq!(
+                lhs.le(&rhs),
+                matches!(expected, Some(Ordering::Less | Ordering::Equal))
+            );
+            assert_eq!(lhs.gt(&rhs), expected == Some(Ordering::Greater));
+            assert_eq!(
+                lhs.ge(&rhs),
+                matches!(expected, Some(Ordering::Greater | Ordering::Equal))
+            );
+        }
+
+        let below = TwoFloat::new(1.0, -1e-20);
+        let exact = TwoFloat::from(1.0);
+        let above = TwoFloat::new(1.0, 1e-20);
+        let nan = TwoFloat::from(f64::NAN);
+        let f64_nan = f64::NAN;
+
+        assert_order_consistent(below, exact, Some(Ordering::Less));
+        assert_order_consistent(above, exact, Some(Ordering::Greater));
+        assert_order_consistent(exact, exact, Some(Ordering::Equal));
+        assert_order_consistent(TwoFloat::from(-0.0), TwoFloat::ZERO, Some(Ordering::Equal));
+
+        assert_order_consistent(below, 1.0, Some(Ordering::Less));
+        assert_order_consistent(above, 1.0, Some(Ordering::Greater));
+        assert_order_consistent(exact, 1.0, Some(Ordering::Equal));
+        assert_order_consistent(1.0, below, Some(Ordering::Greater));
+        assert_order_consistent(1.0, above, Some(Ordering::Less));
+        assert_order_consistent(1.0, exact, Some(Ordering::Equal));
+
+        assert_order_consistent(nan, exact, None);
+        assert_order_consistent(exact, nan, None);
+        assert_order_consistent(nan, nan, None);
+        assert_order_consistent(nan, 1.0, None);
+        assert_order_consistent(1.0, nan, None);
+        assert_order_consistent(exact, f64_nan, None);
+        assert_order_consistent(f64_nan, exact, None);
+    }
+
+    #[test]
+    fn ln_matches_reference_values_and_special_cases() {
+        const LN_TEN: TwoFloat = TwoFloat::new(10.0, 0.0).ln();
+
+        assert_eq!(TwoFloat::from(1.0).ln().hi().to_bits(), 0.0_f64.to_bits());
+        assert_eq!(
+            TwoFloat::from(2.0).ln().hi().to_bits(),
+            core::f64::consts::LN_2.to_bits()
+        );
+        assert_eq!(LN_TEN.hi().to_bits(), core::f64::consts::LN_10.to_bits());
+        assert_eq!(LN_TEN, TwoFloat::from(core::hint::black_box(10.0)).ln());
+        // Verify full double-double (~104+ bit) precision near the worst-case
+        // `m ≈ sqrt(2)` and `m ≈ sqrt(2)/2` reduction boundaries.
+        for (x, want_hi, want_lo) in [
+            (
+                1.4_f64,
+                0.336_472_236_621_212_9,
+                -2.749_511_929_341_821_2e-17,
+            ),
+            (0.71, -0.342_490_308_946_776, 1.525_540_794_718_348_7e-17),
+            (10.0, core::f64::consts::LN_10, -2.170_756_223_382_249_4e-16),
+        ] {
+            let got = TwoFloat::from(x).ln();
+            let want = TwoFloat::new(want_hi, want_lo);
+            let rel_err = (got - want).hi().abs() / want_hi.abs();
+            assert!(rel_err < 1e-30, "x={x}: rel_err={rel_err:.3e}");
+        }
+
+        // Verify `self.lo` is preserved even right next to `1.0` and on
+        // double-double fractions like `1/3`.
+        let near_one = TwoFloat::new_add(1.0, 1e-20);
+        assert!((near_one.ln().hi() - 1e-20).abs() <= 1e-35);
+        let ln_third_plus_three = TwoFloat::new_div(1.0, 3.0).ln() + TwoFloat::from(3.0).ln();
+        assert!(ln_third_plus_three.hi().abs() < 1e-30);
+
+        // `ln(2^-1074) = -1074 * ln(2)`.
+        let subnormal_ln = TwoFloat::from(f64::from_bits(1)).ln();
+        let expected_sub = -1074.0 * TwoFloat::from(2.0).ln();
+        assert_eq!(subnormal_ln.hi().to_bits(), expected_sub.hi().to_bits());
+
+        assert_eq!(
+            TwoFloat::from(0.0).ln().hi().to_bits(),
+            f64::NEG_INFINITY.to_bits()
+        );
+        assert_eq!(
+            TwoFloat::from(-0.0).ln().hi().to_bits(),
+            f64::NEG_INFINITY.to_bits()
+        );
+        assert_eq!(
+            TwoFloat::from(f64::INFINITY).ln().hi().to_bits(),
+            f64::INFINITY.to_bits()
+        );
+        assert!(TwoFloat::from(-1.0).ln().hi().is_nan());
+        assert!(TwoFloat::from(f64::NAN).ln().hi().is_nan());
+    }
+
+    #[test]
+    fn powi_preserves_precision_and_special_cases() {
+        const CUBE_THIRD: TwoFloat = TwoFloat::new_div(1.0, 3.0).powi(3);
+        let want_1_27 = TwoFloat::new_div(1.0, 27.0);
+        assert!((CUBE_THIRD - want_1_27).hi().abs() < 1e-31);
+
+        let inv_cube = TwoFloat::from(3.0).powi(-3);
+        assert!((inv_cube - want_1_27).hi().abs() < 1e-31);
+
+        // `(1 + 1e-20)^3 = 1 + 3e-20 + O(1e-40)` keeps the low residual.
+        let near_one = TwoFloat::new_add(1.0, 1e-20).powi(3);
+        assert!(((near_one - 1.0).hi() - 3e-20).abs() <= 1e-35);
+
+        // Zero exponent always yields +1.0, even for 0, NaN, and infinity.
+        for x in [0.0, -0.0, -3.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(TwoFloat::from(x).powi(0).hi().to_bits(), 1.0_f64.to_bits());
+        }
+
+        // Signed zeros, infinities, overflow, underflow, and `i32::MIN`.
+        assert_eq!(
+            TwoFloat::from(-0.0).powi(3).hi().to_bits(),
+            (-0.0_f64).to_bits()
+        );
+        assert_eq!(
+            TwoFloat::from(-0.0).powi(2).hi().to_bits(),
+            0.0_f64.to_bits()
+        );
+        assert_eq!(
+            TwoFloat::from(-0.0).powi(-3).hi().to_bits(),
+            f64::NEG_INFINITY.to_bits()
+        );
+        assert_eq!(
+            TwoFloat::from(-0.0).powi(-2).hi().to_bits(),
+            f64::INFINITY.to_bits()
+        );
+        assert_eq!(
+            TwoFloat::from(-1e200).powi(3).hi().to_bits(),
+            f64::NEG_INFINITY.to_bits()
+        );
+        assert_eq!(
+            TwoFloat::from(-1e-200).powi(3).hi().to_bits(),
+            (-0.0_f64).to_bits()
+        );
+        assert_eq!(
+            TwoFloat::from(-1.0).powi(i32::MIN).hi().to_bits(),
+            1.0_f64.to_bits()
+        );
+        assert_eq!(
+            TwoFloat::from(2.0).powi(i32::MIN).hi().to_bits(),
+            0.0_f64.to_bits()
+        );
+        assert_eq!(
+            TwoFloat::from(0.5).powi(i32::MIN).hi().to_bits(),
+            f64::INFINITY.to_bits()
+        );
+        assert!(TwoFloat::from(f64::NAN).powi(2).hi().is_nan());
+    }
+}

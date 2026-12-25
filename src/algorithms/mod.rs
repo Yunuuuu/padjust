@@ -3,12 +3,10 @@ mod benjamini_yekutieli;
 mod bonferroni;
 mod hochberg;
 mod holm;
-#[cfg(feature = "std")]
 mod holm_sidak;
 mod hommel;
 mod none;
 mod qvalue;
-#[cfg(feature = "std")]
 mod sidak;
 mod two_stage;
 
@@ -17,18 +15,17 @@ pub(crate) use benjamini_yekutieli::benjamini_yekutieli;
 pub(crate) use bonferroni::{bonferroni, bonferroni_iter};
 pub(crate) use hochberg::hochberg;
 pub(crate) use holm::holm;
-#[cfg(feature = "std")]
 pub(crate) use holm_sidak::holm_sidak;
 pub(crate) use hommel::hommel;
 pub(crate) use none::{none, none_iter};
 pub use qvalue::Pi0;
 pub(crate) use qvalue::qvalue;
-#[cfg(feature = "std")]
 pub(crate) use sidak::{sidak, sidak_iter};
-pub(crate) use two_stage::two_stage;
+pub(crate) use two_stage::{two_stage_bh, two_stage_bky};
 
 use alloc::vec::Vec;
 
+use crate::two_float::TwoFloat;
 use crate::{Error, Float};
 
 fn apply_elementwise<T: Float>(
@@ -250,16 +247,104 @@ fn max_non_nan(a: f64, b: f64) -> f64 {
     if a > b { a } else { b }
 }
 
-/// Evaluates `1 - (1 - p)^exp` via `-expm1(exp * ln1p(-p))` to avoid
-/// catastrophic cancellation for small `p` (`p` in `[0.0, 1.0]`, `exp >= 1.0`).
-#[cfg(feature = "std")]
-#[inline(always)]
-#[expect(
-    clippy::inline_always,
-    reason = "hot-loop scalar helper internal to Sidak and Holm-Sidak"
-)]
-fn sidak_scale(p: f64, exp: f64) -> f64 {
-    clamp_one(-((-p).ln_1p() * exp).exp_m1())
+/// Returns a value slightly above `x` (`4 * EPSILON` relative, plus 2 subnormal
+/// steps) so a cheap product filter against `upper_bound(x)` never falsely skips
+/// a value `<= x` due to floating-point rounding.
+#[inline]
+fn upper_bound(x: f64) -> f64 {
+    x * (1.0 + 4.0 * f64::EPSILON) + f64::from_bits(2)
+}
+
+/// `scale_p` scales `p` up to normalize even the smallest subnormal,
+/// leaving one full `f64` significand for the correction plus 15 spare bits.
+const SUBNORMAL_LIFT: f64 = {
+    let normalize_bits = f64::MANTISSA_DIGITS - 1;
+    let correction_bits = f64::MANTISSA_DIGITS;
+    2_u128.pow(normalize_bits + correction_bits + 15) as f64
+};
+
+/// Rounds `lifted / SUBNORMAL_LIFT` once to the nearest even `f64` for
+/// non-negative `lifted` whose unlifted value lies at or below `f64::MIN_POSITIVE`.
+#[cold]
+fn round_scaled_subnormal(lifted: TwoFloat) -> f64 {
+    const HALF_SUBNORMAL_ULP_LIFTED: f64 = f64::from_bits(1) * SUBNORMAL_LIFT * 0.5;
+
+    if lifted.hi() < f64::MIN_POSITIVE {
+        return 0.0;
+    }
+    let s = lifted.hi() / SUBNORMAL_LIFT;
+    let err = lifted - s * SUBNORMAL_LIFT;
+    let bits = s.to_bits();
+    let is_odd = (bits & 1) != 0;
+    if err > HALF_SUBNORMAL_ULP_LIFTED || (err == HALF_SUBNORMAL_ULP_LIFTED && is_odd) {
+        f64::from_bits(bits + 1)
+    } else if err < -HALF_SUBNORMAL_ULP_LIFTED || (err == -HALF_SUBNORMAL_ULP_LIFTED && is_odd) {
+        f64::from_bits(bits - 1)
+    } else {
+        s
+    }
+}
+
+/// Evaluates `(p * numerator) / denominator` for non-negative `p` and positive
+/// `TwoFloat` `numerator` and `denominator`.
+#[inline]
+fn scale_p(p: f64, numerator: TwoFloat, denominator: TwoFloat) -> f64 {
+    if p == 0.0 {
+        return p;
+    }
+
+    if denominator == 1.0 && numerator.lo() == 0.0 {
+        return p * numerator.hi();
+    }
+
+    let product = TwoFloat::new_mul(p, numerator.hi());
+    let quotient = product.hi() / denominator.hi();
+    if quotient >= f64::MIN_POSITIVE * SUBNORMAL_LIFT {
+        // Multiply back to find how much of p * numerator the quotient missed.
+        // Include the low parts in the remainder so we only correct the quotient once.
+        let back = TwoFloat::new_mul(quotient, denominator.hi());
+        let low = product.lo() + p * numerator.lo() - quotient * denominator.lo();
+        let remainder = (product.hi() - back.hi()) - back.lo() + low;
+        return quotient + remainder / denominator.hi();
+    }
+
+    // The correction can underflow even when the quotient is normal.
+    let lifted = ((p * SUBNORMAL_LIFT) * numerator) / denominator;
+    if lifted.hi() >= f64::MIN_POSITIVE * SUBNORMAL_LIFT {
+        return lifted.hi() / SUBNORMAL_LIFT;
+    }
+    round_scaled_subnormal(lifted)
+}
+
+/// Evaluates `1 - (1 - p)^exp` for `p` in `[0.0, 1.0]` and integer `exp >= 1`.
+///
+/// Uses double-double binary exponentiation on `s_m = 1 - (1 - p)^m` via
+/// `s_{2m} = s_m * (2 - s_m)` and `s_{m+1} = s_m + p * (1 - s_m)`, avoiding
+/// cancellation near `p = 0` and avoiding `ln_1p`/`exp_m1` double rounding.
+#[inline]
+fn sidak_scale(p: f64, exp: usize) -> f64 {
+    // Since `(1 - p)^exp <= e^(-p * exp)` and `e^(-37.5) < 2^-54 = 0.5 * ulp(1.0-)`,
+    // any input with `p * exp > 37.5` rounds to `1.0` in `f64`.
+    const SATURATE: f64 = 37.5;
+
+    if p == 0.0 || exp <= 1 {
+        return p;
+    }
+    if p >= 1.0 || p * (exp as f64) > SATURATE {
+        return 1.0;
+    }
+
+    let mut bit = 1_usize << (usize::BITS - 2 - exp.leading_zeros());
+    let base = TwoFloat::from(p);
+    let mut s = base;
+    while bit > 0 {
+        s *= 2.0 - s;
+        if (exp & bit) != 0 {
+            s += base * (1.0 - s);
+        }
+        bit >>= 1;
+    }
+    s.hi()
 }
 
 #[cfg(test)]
@@ -392,5 +477,51 @@ mod tests {
             ordered[2..].iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
             [0.01_f64, 0.2, 1.0].map(f64::to_bits)
         );
+    }
+
+    #[test]
+    fn scale_p_rounds_half_ulp_midpoint_to_even() {
+        // Exact `(0.9771689497716894_f64 * 219) / 214 == 1 - 2^-54` (midpoint),
+        // which rounds to even at 1.0; multiplying by `1.0 / 214.0` drifts down 1 ULP.
+        let got = scale_p(0.977_168_949_771_689_4, 219.0.into(), 214.0.into());
+        assert_eq!(got.to_bits(), 1.0_f64.to_bits());
+    }
+
+    #[test]
+    fn scale_p_rounds_a_single_product_once() {
+        let p = 0.671_271_767_593_803_5_f64;
+        let factor = 0.889_503_191_048_999_1;
+        assert_eq!(
+            scale_p(p, factor.into(), 1.0.into()).to_bits(),
+            (p * factor).to_bits()
+        );
+    }
+
+    #[test]
+    fn scale_p_keeps_the_correction_near_min_positive() {
+        // In units of the smallest subnormal, (2^52 + 2) * 5 / 3 is an integer.
+        let bits = f64::MIN_POSITIVE.to_bits() + 2;
+        let got = scale_p(f64::from_bits(bits), 5.0.into(), 3.0.into());
+        assert_eq!(got.to_bits(), bits * 5 / 3);
+    }
+
+    #[test]
+    fn scale_p_rounds_subnormal_midpoints() {
+        let unit = f64::from_bits(1);
+        let tiny = f64::EPSILON / 16.0;
+        let scaled_bits = |midpoint, correction| {
+            let numerator = TwoFloat::new_add(midpoint, correction);
+            scale_p(unit, numerator, 1.0.into()).to_bits()
+        };
+
+        // In units of the smallest subnormal, 2.5 rounds to the even value 2.
+        assert_eq!(scaled_bits(2.5, tiny), 3);
+        assert_eq!(scaled_bits(2.5, -tiny), 2);
+        assert_eq!(scaled_bits(2.5, 0.0), 2);
+
+        let first_normal = f64::MIN_POSITIVE.to_bits();
+        let midpoint = f64::MIN_POSITIVE / unit - 0.5;
+        assert_eq!(scaled_bits(midpoint, -tiny), first_normal - 1);
+        assert_eq!(scaled_bits(midpoint, tiny), first_normal);
     }
 }

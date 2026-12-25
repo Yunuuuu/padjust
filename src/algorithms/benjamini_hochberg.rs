@@ -1,6 +1,6 @@
 use crate::{Error, Float};
 
-use super::{apply_sorted_iter, min_non_nan};
+use super::{apply_sorted_iter, min_non_nan, scale_p, upper_bound};
 
 pub(crate) fn benjamini_hochberg<'a, T, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
 where
@@ -14,11 +14,15 @@ pub(super) fn benjamini_hochberg_impl<T: Float>(slots: &mut [&mut T], n: usize) 
     let lp = slots.len();
     let nf = n as f64;
     let mut running_min = 1.0_f64;
+    let mut bound = upper_bound(running_min);
+    // Benjamini & Hochberg (1995): reverse cumulative min of `(p * nf) / rank`, capped at `1.0`.
     for (step, slot) in slots.iter_mut().rev().enumerate() {
-        // Benjamini & Hochberg (1995): adj_(k) = min(1, min_{r >= k} (n / r) * p_(r))
         let rank = (lp - step) as f64;
         let p: f64 = (**slot).into();
-        running_min = min_non_nan(running_min, (nf / rank) * p);
+        if p * nf <= bound * rank {
+            running_min = min_non_nan(running_min, scale_p(p, nf.into(), rank.into()));
+            bound = upper_bound(running_min);
+        }
         **slot = T::from_f64(running_min);
     }
 }
@@ -61,5 +65,13 @@ mod tests {
         let mut p = [0.001_f32, 0.01, 0.0375, 0.2];
         benjamini_hochberg(p.iter_mut(), None).expect("valid f32");
         assert_eq!(p[2].to_bits(), 0.05_f32.to_bits());
+    }
+
+    #[test]
+    fn bh_rounds_rational_scaling_once_in_f64() {
+        // Rounding `7.0 / 3.0` before multiplying by `p[2]` gives the next larger f64.
+        let mut p = [0.001_f64, 0.01, 0.094_732_603_048_299_67];
+        benjamini_hochberg(p.iter_mut(), Some(7)).expect("valid p-values");
+        assert_eq!(p[2].to_bits(), 0.221_042_740_446_032_56_f64.to_bits());
     }
 }

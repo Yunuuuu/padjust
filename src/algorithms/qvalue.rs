@@ -1,10 +1,45 @@
 use core::hash::{Hash, Hasher};
 use core::mem;
 
+use crate::two_float::TwoFloat;
 use crate::{Error, Float};
 
 use super::benjamini_hochberg::benjamini_hochberg_impl;
-use super::{apply_sorted_iter, min_non_nan};
+use super::{apply_sorted_iter, min_non_nan, scale_p, upper_bound};
+
+pub(crate) fn qvalue<'a, T, I>(iter: I, explicit_n: Option<usize>, mode: Pi0) -> Result<(), Error>
+where
+    T: Float + 'a,
+    I: Iterator<Item = &'a mut T>,
+{
+    apply_sorted_iter(iter, explicit_n, |slots, n| {
+        qvalue_impl(slots, n, mode);
+    })
+}
+
+fn qvalue_impl<T: Float>(slots: &mut [&mut T], n: usize, mode: Pi0) {
+    if n <= 1 && !matches!(mode.0, Pi0Kind::Fixed(_)) {
+        return;
+    }
+    let Some(pi0) = estimate_pi0(slots, n, mode) else {
+        return benjamini_hochberg_impl(slots, n);
+    };
+    let scale = pi0 * (n as f64);
+    let lp = slots.len();
+    // Storey (2002): reverse cumulative min of `(p * scale) / rank`, starting
+    // from `pi0.hi()`, where `scale = pi0 * n`.
+    let mut running_min = pi0.hi();
+    let mut bound = upper_bound(running_min);
+    for (step, slot) in slots.iter_mut().rev().enumerate() {
+        let rank = (lp - step) as f64;
+        let p: f64 = (**slot).into();
+        if p * scale.hi() <= bound * rank {
+            running_min = min_non_nan(running_min, scale_p(p, scale, rank.into()));
+            bound = upper_bound(running_min);
+        }
+        **slot = T::from_f64(running_min);
+    }
+}
 
 /// Validated estimator for the proportion of true null hypotheses `pi0` used
 /// by [`Method::QValue`](crate::Method::QValue).
@@ -36,9 +71,11 @@ enum Pi0Kind {
 }
 
 impl Pi0 {
-    /// Deterministic analytical MSE bootstrap over `lambda = 0.05, 0.10, ..., 0.95`
-    /// (Storey, Taylor, & Siegmund, 2004; matches Bioconductor `qvalue`
-    /// `pi0.method = "bootstrap"`).
+    /// Choose the estimate with the lowest mean squared error (MSE) over
+    /// `lambda = 0.05, 0.10, ..., 0.95`. The bootstrap formula computes this
+    /// error without resampling (Storey, Taylor, & Siegmund, 2004).
+    /// See [`qvalue::pi0est`](https://bioconductor.org/packages/release/bioc/manuals/qvalue/man/qvalue.pdf#page=8)
+    /// with `pi0.method = "bootstrap"`.
     ///
     /// If no p-value reaches `0.95`, the adjustment falls back to [`Method::BH`](crate::Method::BH).
     /// Implicit p-values of `1.0` count toward this threshold.
@@ -48,7 +85,7 @@ impl Pi0 {
         Self(Pi0Kind::Bootstrap)
     }
 
-    /// Natural cubic smoothing spline (`df = 3`) over
+    /// Natural cubic smoothing spline with three degrees of freedom (`df = 3`) over
     /// `lambda = 0.05, 0.10, ..., 0.95` evaluated at `0.95` (Storey &
     /// Tibshirani, 2003; matches Bioconductor `qvalue` `pi0.method = "smoother"`).
     ///
@@ -61,7 +98,8 @@ impl Pi0 {
     }
 
     /// Creates a fixed-threshold estimator with `lambda` in `[0.0, 1.0)`
-    /// (Storey, 2002): `pi0 = min(1, #{p >= lambda} / (n * (1 - lambda)))`.
+    /// (Storey, 2002). Divide the fraction of p-values at or above `lambda`
+    /// by `1 - lambda` and cap the result at 1.
     ///
     /// # Errors
     ///
@@ -141,6 +179,17 @@ const LAMBDA_GRID: [f64; 19] = {
     grid
 };
 
+/// Precomputed reciprocals `1 / (1 - LAMBDA_GRID[i])` in `TwoFloat` precision.
+const INV_ONE_MINUS_LAMBDA: [TwoFloat; 19] = {
+    let mut inv = [TwoFloat::ZERO; 19];
+    let mut i = 0;
+    while i < 19 {
+        inv[i] = TwoFloat::ONE.div(TwoFloat::new_sub(1.0, LAMBDA_GRID[i]));
+        i += 1;
+    }
+    inv
+};
+
 /// Exact linear smoother weights evaluating R's
 /// `predict(smooth.spline(seq(0.05, 0.95, 0.05), pi0, df = 3), x = 0.95)$y`.
 ///
@@ -169,123 +218,99 @@ const SMOOTHER_WEIGHTS: [f64; 19] = [
     3.447_246_154_841_129e-1,
 ];
 
-/// Counts total hypotheses `>= lambda` across observed sorted `slots` plus the
-/// `n - slots.len()` implicit trailing ones.
+/// Counts total hypotheses `>= lambda` across observed `sorted` values plus
+/// the `n - sorted.len()` implicit trailing ones.
 #[inline]
 fn count_at_least<T: Float>(sorted: &[&mut T], n: usize, lambda: f64) -> usize {
     let idx = sorted.partition_point(|s| (**s).into() < lambda);
     n - idx
 }
 
-/// Evaluates `pi0(lambda)` on the default 19-point grid.
-fn grid_counts_and_pi0<T: Float>(sorted: &[&mut T], n: usize) -> ([usize; 19], [f64; 19]) {
-    let nf = n as f64;
-    let mut counts = [0_usize; 19];
-    let mut pi0_grid = [0.0_f64; 19];
-    for (j, &lambda) in LAMBDA_GRID.iter().enumerate() {
-        let w = count_at_least(sorted, n, lambda);
-        counts[j] = w;
-        pi0_grid[j] = (w as f64) / (nf * (1.0 - lambda));
-    }
-    (counts, pi0_grid)
+/// Evaluates `w / (n * (1 - lambda))` as a `TwoFloat` for `0.0 <= lambda < 1.0`.
+#[inline]
+fn pi0_at_lambda(w: usize, n: usize, lambda: f64) -> TwoFloat {
+    let one_minus_l = TwoFloat::new_sub(1.0, lambda);
+    (w as f64) / ((n as f64) * one_minus_l)
 }
 
-/// Computes `quantile(pi0_grid, probs = 0.1)` matching R's `stats:::quantile.default`
-/// (`type = 7`) operation order (`(1 - h) * lo + h * hi` with `h = (1 + 18 * 0.1) - 2`).
-fn quantile_10_of_19(mut values: [f64; 19]) -> f64 {
-    values.sort_unstable_by(f64::total_cmp);
+/// Counts total hypotheses `>= lambda` across the default 19-point grid.
+fn grid_counts<T: Float>(sorted: &[&mut T], n: usize) -> [usize; 19] {
+    LAMBDA_GRID.map(|lambda| count_at_least(sorted, n, lambda))
+}
+
+/// Computes `quantile(values, probs = 0.1)` (`type = 7`, exact `0.2 * lo + 0.8 * hi`)
+/// in `TwoFloat` precision.
+fn quantile_10_of_19(mut values: [TwoFloat; 19]) -> TwoFloat {
+    values.sort_unstable_by(|a, b| {
+        a.hi()
+            .total_cmp(&b.hi())
+            .then_with(|| a.lo().total_cmp(&b.lo()))
+    });
     let lo = values[1];
     let hi = values[2];
-    if hi.to_bits() == lo.to_bits() {
-        lo
-    } else {
-        let index = 1.0 + 18.0 * 0.1;
-        let h = index - 2.0;
-        (1.0 - h) * lo + h * hi
-    }
+    if hi == lo { lo } else { (lo + 4.0 * hi) / 5.0 }
 }
 
-/// Returns `None` for a BH fallback so a valid `pi0 = 1` keeps qvalue's rounding.
-fn estimate_pi0<T: Float>(sorted: &[&mut T], n: usize, mode: Pi0) -> Option<f64> {
+/// Estimates `pi0` as a `TwoFloat` in `(0.0, 1.0]`, returning `None` when the
+/// estimator degenerates and should fall back to BH.
+fn estimate_pi0<T: Float>(sorted: &[&mut T], n: usize, mode: Pi0) -> Option<TwoFloat> {
     let raw = match mode.0 {
-        Pi0Kind::Fixed(pi0) => return Some(pi0),
+        Pi0Kind::Fixed(pi0) => return Some(TwoFloat::from(pi0)),
         Pi0Kind::Lambda(lambda) => {
             let w = count_at_least(sorted, n, lambda);
-            ((w as f64) / (n as f64)) / (1.0 - lambda)
+            pi0_at_lambda(w, n, lambda)
         }
         Pi0Kind::Bootstrap => {
-            let (counts, pi0_grid) = grid_counts_and_pi0(sorted, n);
+            let counts = grid_counts(sorted, n);
             if counts[LAMBDA_GRID.len() - 1] == 0 {
                 return None;
+            }
+            let inv_n = TwoFloat::new_div(1.0, n as f64);
+            let mut pi0_grid = [TwoFloat::ZERO; 19];
+            for j in 0..LAMBDA_GRID.len() {
+                pi0_grid[j] = ((counts[j] as f64) * inv_n) * INV_ONE_MINUS_LAMBDA[j];
             }
             let min_pi0 = quantile_10_of_19(pi0_grid);
-            let nf = n as f64;
-            let nf_sq = nf * nf;
+            let inv_n_cube = inv_n * inv_n * inv_n;
 
-            let mut best_mse = f64::INFINITY;
-            let mut best_pi0 = 1.0_f64;
+            let mut best_mse = TwoFloat::from(f64::INFINITY);
+            let mut best_j = 0_usize;
             for j in 0..LAMBDA_GRID.len() {
                 let w = counts[j] as f64;
-                let one_minus_l = 1.0 - LAMBDA_GRID[j];
-                // Match Bioconductor `qvalue::pi0est`:
-                // `(W / (m^2 * (1 - lambda)^2)) * (1 - W / m) + (pi0 - minpi0)^2`.
-                let var = (w / (nf_sq * (one_minus_l * one_minus_l))) * (1.0 - w / nf);
+                let inv_oml = INV_ONE_MINUS_LAMBDA[j];
+                // Analytical binomial variance without `1 - w / n` cancellation.
+                let var = TwoFloat::new_mul(w, (n - counts[j]) as f64)
+                    * (inv_n_cube * (inv_oml * inv_oml));
                 let bias = pi0_grid[j] - min_pi0;
                 let mse = var + bias * bias;
-                if mse < best_mse {
+                if mse < best_mse || (mse == best_mse && pi0_grid[j] < pi0_grid[best_j]) {
                     best_mse = mse;
-                    best_pi0 = pi0_grid[j];
-                } else if mse.to_bits() == best_mse.to_bits() && pi0_grid[j] < best_pi0 {
-                    best_pi0 = pi0_grid[j];
+                    best_j = j;
                 }
             }
-            best_pi0
+            // Refine the winning grid point with a single exact division.
+            pi0_at_lambda(counts[best_j], n, LAMBDA_GRID[best_j])
         }
         Pi0Kind::Smoother => {
-            let (counts, pi0_grid) = grid_counts_and_pi0(sorted, n);
+            let counts = grid_counts(sorted, n);
             if counts[LAMBDA_GRID.len() - 1] == 0 {
                 return None;
             }
-            let mut acc = 0.0_f64;
-            for (&w, &p) in SMOOTHER_WEIGHTS.iter().zip(&pi0_grid) {
-                acc += w * p;
+            let mut acc = TwoFloat::ZERO;
+            for j in 0..LAMBDA_GRID.len() {
+                acc += SMOOTHER_WEIGHTS[j] * pi0_at_lambda(counts[j], n, LAMBDA_GRID[j]);
             }
             acc
         }
     };
 
-    (raw > 0.0).then(|| raw.min(1.0))
-}
-
-pub(crate) fn qvalue<'a, T, I>(iter: I, explicit_n: Option<usize>, mode: Pi0) -> Result<(), Error>
-where
-    T: Float + 'a,
-    I: Iterator<Item = &'a mut T>,
-{
-    apply_sorted_iter(iter, explicit_n, |slots, n| {
-        qvalue_impl(slots, n, mode);
-    })
-}
-
-fn qvalue_impl<T: Float>(slots: &mut [&mut T], n: usize, mode: Pi0) {
-    if n <= 1 && !matches!(mode.0, Pi0Kind::Fixed(_)) {
-        return;
+    if raw <= 0.0 {
+        return None;
     }
-    let Some(pi0) = estimate_pi0(slots, n, mode) else {
-        return benjamini_hochberg_impl(slots, n);
-    };
-    let nf = n as f64;
-
-    let lp = slots.len();
-    // Match Bioconductor `qvalue::qvalue`:
-    // `pi0 * pmin(1, cummin(p * n / rank))` in descending order.
-    let mut running_min = 1.0_f64;
-    for (step, slot) in slots.iter_mut().rev().enumerate() {
-        let rank = (lp - step) as f64;
-        let p: f64 = (**slot).into();
-        running_min = min_non_nan(running_min, (p * nf) / rank);
-        **slot = T::from_f64(pi0 * running_min);
+    if raw >= 1.0 {
+        return Some(TwoFloat::ONE);
     }
+    Some(raw)
 }
 
 #[cfg(test)]
@@ -379,7 +404,8 @@ mod tests {
 
     #[test]
     fn qvalue_falls_back_to_bh_when_pi0_estimate_is_zero() {
-        // All p = 0.05 lie below every data-driven lambda threshold, so pi0_hat = 0 -> BH ([0.05; 3]).
+        // No value in `p` reaches the fixed threshold of 0.5 or the final
+        // grid threshold of 0.95. All three modes therefore fall back to BH.
         for mode in [
             Pi0::lambda(0.5).expect("valid"),
             Pi0::bootstrap(),
@@ -392,19 +418,15 @@ mod tests {
     }
 
     #[test]
-    fn qvalue_unit_pi0_keeps_bioconductor_rounding_order() {
-        // With valid pi0 = 1.0, Bioconductor computes `(0.05 * 3.0) / 3.0 == 0.05000000000000001`.
+    fn qvalue_unit_pi0_preserves_exact_threshold() {
+        // Rounding `1.0 * (3 * 0.05) / 3` only once keeps the result at 0.05.
         for mode in [
             Pi0::fixed(1.0).expect("valid"),
             Pi0::lambda(0.0).expect("valid"),
         ] {
             let mut p = [0.05_f64; 3];
             qvalue(p.iter_mut(), None, mode).expect("valid p-values");
-            assert_eq!(
-                p.map(f64::to_bits),
-                [0.050_000_000_000_000_01_f64.to_bits(); 3],
-                "{mode:?}"
-            );
+            assert_eq!(p.map(f64::to_bits), [0.05_f64.to_bits(); 3], "{mode:?}");
         }
     }
 
@@ -462,9 +484,26 @@ mod tests {
     }
 
     #[test]
+    fn qvalue_bootstrap_resolves_near_tied_mse_in_two_float() {
+        // MSE at lambda = 0.30 is ~1.36e-18 lower than at lambda = 0.20,
+        // flipping the 0.05 rejection count from 0 (in f64) to 25 (exact).
+        let mut p = [0.0_f64; 60];
+        p[..25].fill(0.037);
+        p[25..32].fill(0.16);
+        p[32..37].fill(0.26);
+        p[37..41].fill(0.36);
+        p[41..56].fill(0.81);
+        p[56..60].fill(0.96);
+
+        qvalue(p.iter_mut(), None, Pi0::bootstrap()).expect("valid p-values");
+        assert_eq!(p.iter().filter(|&&q| q <= 0.05).count(), 25);
+        assert!((p[0] - 0.048_628_571_428_571_43).abs() <= 1e-15);
+    }
+
+    #[test]
     fn qvalue_estimators_recover_null_proportion_on_signal_null_mixture() {
         // 40% signal near 0 + 60% uniform nulls in [0, 1] => true pi0 = 0.6.
-        // At rank = n, q[99] == pi0 * p[99], so `q[99] / p[99]` recovers the estimated pi0.
+        // At the last rank, `p[99] / mixture[99]` recovers the estimated `pi0`.
         let mut mixture = [0.0_f64; 100];
         for (i, slot) in mixture[..40].iter_mut().enumerate() {
             *slot = 1e-4 * ((i + 1) as f64);

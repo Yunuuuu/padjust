@@ -17,14 +17,12 @@ fn holm_sidak_impl<T: Float>(slots: &mut [&mut T], n: usize) {
     // Holm–Šidák: step-down cumulative max of `1 - (1 - p)^exp` (`exp = n - step`).
     let mut running_max = 0.0_f64;
     for (step, slot) in slots.iter_mut().enumerate() {
-        let exp = n - step;
-        let p: f64 = (**slot).into();
-        let scaled = if exp == 1 {
-            p
-        } else {
-            sidak_scale(p, exp as f64)
-        };
-        running_max = max_non_nan(running_max, scaled);
+        if running_max < 1.0 {
+            let exp = n - step;
+            let p: f64 = (**slot).into();
+            let scaled = sidak_scale(p, exp);
+            running_max = max_non_nan(running_max, scaled);
+        }
         **slot = T::from_f64(running_max);
     }
 }

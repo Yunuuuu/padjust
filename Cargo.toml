@@ -9,10 +9,6 @@ readme = "README.md"
 keywords = ["statistics", "p-value", "multiple-testing", "fdr", "bonferroni"]
 categories = ["science", "mathematics", "algorithms", "no-std"]
 
-[features]
-default = ["std"]
-std = []
-
 [dependencies]
 thiserror = { version = "2", default-features = false }
 

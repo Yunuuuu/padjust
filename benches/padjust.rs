@@ -27,7 +27,8 @@ fn bench_sizes() -> Vec<usize> {
 }
 
 fn generate_pvalues(len: usize) -> Vec<f64> {
-    // Deterministic xorshift64* PRNG producing uniform values in (0, 1].
+    // Vigna's xorshift64* pseudorandom number generator, seeded for repeatable
+    // inputs in [0, 1). See https://vigna.di.unimi.it/ftp/papers/xorshift.pdf (Fig. 10).
     let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
     let mut out = Vec::with_capacity(len);
     for _ in 0..len {
@@ -44,10 +45,8 @@ fn generate_pvalues(len: usize) -> Vec<f64> {
 fn bench_padjust(c: &mut Criterion) {
     let methods = [
         Method::Bonferroni,
-        #[cfg(feature = "std")]
         Method::Sidak,
         Method::Holm,
-        #[cfg(feature = "std")]
         Method::HolmSidak,
         Method::Hochberg,
         Method::Hommel,

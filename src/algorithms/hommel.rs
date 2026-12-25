@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 use crate::{Error, Float};
 
 use super::hochberg::hochberg_impl;
-use super::{apply_sorted_iter, clamp_one, max_non_nan, min_non_nan};
+use super::{apply_sorted_iter, clamp_one, max_non_nan, min_non_nan, scale_p, upper_bound};
 
 pub(crate) fn hommel<'a, T, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
 where
@@ -13,14 +13,15 @@ where
     apply_sorted_iter(iter, explicit_n, hommel_impl)
 }
 
-/// Hommel adjustment on ascending-sorted slots in `[0.0, 1.0]`.
+/// Hommel adjustment on ascending-sorted `slots` in `[0.0, 1.0]` for `n`
+/// total comparisons (treating `n - slots.len()` missing values as `1.0`).
 ///
-/// The hull of Meijer, Krebs, & Goeman (2019) locates the candidates for
-/// `cap_j = min_{r=1..j} (j * p_(n-j+r)) / r`. Each output is the maximum
-/// of `min(j * p_i, cap_j)` over all j. The sweep uses O(lp) space without
-/// materializing implicit ones.
+/// The lower convex hull keeps the ranks that can give the smallest slope.
+/// See [Meijer, Krebs, & Goeman (2019)](https://doi.org/10.1002/bimj.201700316).
+/// Uses `O(slots.len())` space without materializing implicit `1.0`s.
 fn hommel_impl<T: Float>(slots: &mut [&mut T], n: usize) {
-    // Increase the search radius by one every 1 / sqrt(4ε) ranks.
+    // Expand the candidate search window around each hull tangent by 1 every
+    // `1 / sqrt(4 * EPSILON)` ranks to cover floating-point slope rounding.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -45,8 +46,19 @@ fn hommel_with_radius<T: Float>(slots: &mut [&mut T], n: usize, radius: usize) {
     let lp = slots.len();
     let pad = n - lp;
 
-    // Revisit near-ties in R's arithmetic order. Rows in a block share
-    // the candidate interval between the two neighboring tangents.
+    // The final candidate at rank `n` always simplifies to `p_max`
+    // (`slots[lp - 1]` when `pad == 0`, or an implicit `1.0` when `pad > 0`).
+    // Seeding `best` with `p_max` avoids rounding `(j * p_max) / j` and lets
+    // the inner loop stop at `last_candidate` (before rank `n` and before any
+    // implicit trailing `1.0`s).
+    let p_max = if pad == 0 {
+        (*slots[lp - 1]).into()
+    } else {
+        1.0
+    };
+    let last_candidate = lp.min(n - 1);
+
+    // Rows in a block share the candidate interval between neighboring tangents.
     let stride = 2 * radius + 1;
     let mut next_sample = radius + 1;
     let mut caps = Vec::with_capacity(lp);
@@ -54,24 +66,30 @@ fn hommel_with_radius<T: Float>(slots: &mut [&mut T], n: usize, radius: usize) {
     let mut tangent = lp;
     let mut record_caps = |end: usize, next: usize| {
         let lo = next.saturating_sub(radius);
-        let hi = (upper + radius).min(lp);
+        let hi = (upper + radius).min(last_candidate);
         for idx in caps.len()..end {
+            // For window size `j = n - m`, find `min (j * p) / denom` over
+            // candidate ranks `x`, with `p = slots[x - 1]` and `denom = x - m`.
             let m = lp - idx - 1;
             let j = (n - m) as f64;
-            // The implicit ones contribute a minimum of 1.
-            let mut best = 1.0;
+            let mut best = p_max;
+            let mut bound = upper_bound(best);
             for x in lo.max(m + 1)..=hi {
                 let p: f64 = (*slots[x - 1]).into();
-                best = min_non_nan(best, (j * p) / (x - m) as f64);
+                let denom = (x - m) as f64;
+                if j * p <= bound * denom {
+                    best = min_non_nan(best, scale_p(p, j.into(), denom.into()));
+                    bound = upper_bound(best);
+                }
             }
             caps.push(best);
         }
         (upper, tangent) = (tangent, next);
     };
 
-    // Lower convex hull of `(k, p_k)` stored in decreasing `x` order inside
-    // `hull[head..]`: push smaller `x` at the back, advance `head` to drop
-    // dominated larger `x`.
+    // Lower convex hull of `(x_new, y_new)` stored in decreasing `x` order
+    // inside `hull[head..]`: push smaller `x` at the back, advance `head` to
+    // drop dominated larger `x`.
     let mut hull: Vec<(usize, f64)> = Vec::with_capacity(lp.min(256));
     let mut head = 0_usize;
 
@@ -79,7 +97,7 @@ fn hommel_with_radius<T: Float>(slots: &mut [&mut T], n: usize, radius: usize) {
         let x_new = m + 1;
         let y_new: f64 = (*slots[m]).into();
 
-        // Compact once the active hull shrinks to one vertex to stay L1-hot.
+        // Reuse the space before `head` once only one point needs moving.
         if head >= 64 && hull.len() - head == 1 {
             hull[0] = hull[head];
             hull.truncate(1);
@@ -123,7 +141,7 @@ fn hommel_with_radius<T: Float>(slots: &mut [&mut T], n: usize, radius: usize) {
     }
     record_caps(lp, 1);
 
-    // Once j * val exceeds cap_j, the cap applies to all later values.
+    // Once `j * val` exceeds `cap`, that `cap` applies to this and all larger values.
     let mut suffix_start = lp;
     let mut suffix_max = 0.0_f64;
     for slot in slots.iter_mut() {
@@ -149,8 +167,11 @@ mod tests {
 
     use super::*;
 
-    /// Direct O(n^2) evaluation of Hommel's (1988) closed-testing definition:
-    /// `adj_(i) = max_{j=1..=n} min(j * p_(i), min_{r=1..=j} (j * p_(n-j+r) / r))`.
+    /// Direct O(n^2) evaluation of Hommel's (1988) closed-testing definition.
+    /// Take the largest `j` p-values and multiply each by `j / r`, where `r`
+    /// is its rank within that group. Store the smallest result in `jc[j]`.
+    /// For each p-value `pi`, `adj` is the largest `min(j * pi, jc[j])` over
+    /// group sizes `j` from 1 to `n`.
     fn hommel_definition(p: &[f64], n: usize) -> Vec<f64> {
         let lp = p.len();
         let mut sorted: Vec<(Option<usize>, f64)> = p
@@ -165,9 +186,13 @@ mod tests {
         for (j, slot) in jc.iter_mut().enumerate().skip(1) {
             let jf = j as f64;
             let start = n - j;
-            let mut best = f64::INFINITY;
-            for r in 1..=j {
-                best = best.min((jf * sorted[start + r - 1].1) / (r as f64));
+            let mut best = sorted[n - 1].1; // r = j
+            for r in 1..j {
+                best = best.min(scale_p(
+                    sorted[start + r - 1].1,
+                    jf.into(),
+                    (r as f64).into(),
+                ));
             }
             *slot = best;
         }
@@ -205,7 +230,21 @@ mod tests {
     }
 
     #[test]
-    fn tied_cross_products_match_r_at_threshold() {
+    fn equal_p_values_stay_at_the_threshold() {
+        let p = [0.05; 3];
+        assert_eq!(run_hommel(&p, p.len()), p);
+        assert_fast_matches_definition(&p, p.len());
+    }
+
+    #[test]
+    fn maximum_cap_does_not_round_down() {
+        let p = [0.059, 0.177, 0.177];
+        assert_eq!(run_hommel(&p, p.len()), [0.177; 3]);
+        assert_fast_matches_definition(&p, p.len());
+    }
+
+    #[test]
+    fn tied_cross_products_match_definition_at_threshold() {
         let p = [0.015, 0.03, 0.05 * 0.75, 0.05];
         let adjusted = run_hommel(&p, p.len());
         assert_eq!(adjusted[0].to_bits(), 0.05_f64.to_bits());
@@ -213,7 +252,7 @@ mod tests {
     }
 
     #[test]
-    fn distinct_cross_products_match_r_at_threshold() {
+    fn distinct_cross_products_match_definition_at_threshold() {
         let mut p = [1.0; 50];
         p[0] = 0.00101;
         p[1..21].fill(0.021);
@@ -229,9 +268,6 @@ mod tests {
         let step = 0.011 / 5.0;
         let p = [0.0025, 2.0 * step, 3.0 * step, 4.0 * step, 5.0 * step];
         assert_fast_matches_definition(&p, p.len());
-
-        // At j = 3, the cap rounds below j * p[0] despite p[2] == 3 * p[0].
-        assert_fast_matches_definition(&[0.059, 0.177, 0.177], 3);
     }
 
     #[test]
@@ -292,7 +328,8 @@ mod tests {
             assert!((g - w).abs() <= 1e-15, "got {g}, want {w}");
         }
 
-        // n = 6, 4 ties at 0.03: cap_3 = 3 * 0.03 / 1 = 0.09 dominates cap_4..6 (0.06, 0.05, 0.045).
+        // The three largest values are 0.03 and two missing ones. Their cap
+        // of 0.09 exceeds the caps for larger groups (0.06, 0.05 and 0.045).
         let mut ties = [0.03_f64; 4];
         hommel(ties.iter_mut(), Some(6)).expect("valid p-values");
         assert_eq!(ties.map(f64::to_bits), [0.09_f64.to_bits(); 4]);
@@ -335,7 +372,7 @@ mod tests {
 
     #[test]
     fn hommel_handles_padded_inputs_past_hull() {
-        // With n = 5, every p_i scales past 1.0; with n = 4, 0.2 * 4 = 0.8 and 0.8 * 3 -> 1.0.
+        // Padding pushes both values in `saturated` to 1, but only `mixed[1]` reaches 1.
         let mut saturated = [0.6_f64, 0.9];
         hommel(saturated.iter_mut(), Some(5)).expect("valid p-values");
         assert_eq!(saturated.map(f64::to_bits), [1.0_f64.to_bits(); 2]);
@@ -356,7 +393,7 @@ mod tests {
 
     #[test]
     fn hommel_clamps_only_the_value_above_one_with_padding() {
-        // With two implicit ones, 4 * p[0] and 2 * p[1] straddle 1.0 by one ULP.
+        // `4 * p[0]` and `2 * p[1]` are the f64 values immediately below and above 1.
         let below_one = 1.0 - f64::EPSILON / 2.0;
         let above_one = 1.0 + f64::EPSILON;
         let mut p = [below_one / 4.0, above_one / 2.0];

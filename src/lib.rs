@@ -9,6 +9,11 @@
 //!
 //! # Methods
 //!
+//! The family-wise error rate (FWER) is the probability of at least one
+//! false rejection. The false discovery rate (FDR) is the expected fraction
+//! of false rejections among all rejections, counting that fraction as zero
+//! when there are no rejections.
+//!
 //! Methods shared with R's `stats::p.adjust` agree up to floating-point rounding.
 //!
 //! - [`Method::Bonferroni`] — Bonferroni FWER correction
@@ -23,10 +28,8 @@
 //!   configurable [`Pi0`] estimation
 //! - [`Method::TwoStageBH`] / [`Method::TwoStageBKY`] — two-stage adaptive FDR
 //!   procedures
-//! - `Method::Sidak` *(requires `std`, enabled by default)* — Šidák FWER
-//!   correction
-//! - `Method::HolmSidak` *(requires `std`, enabled by default)* — Holm–Šidák
-//!   step-down FWER correction
+//! - [`Method::Sidak`] — Šidák FWER correction
+//! - [`Method::HolmSidak`] — Holm–Šidák step-down FWER correction
 //! - [`Method::None`] — pass-through (no adjustment)
 //!
 //! # Examples
@@ -60,7 +63,7 @@
 #![warn(missing_docs)]
 
 extern crate alloc;
-#[cfg(any(feature = "std", test))]
+#[cfg(test)]
 extern crate std;
 
 use alloc::borrow::ToOwned;
@@ -70,6 +73,7 @@ use core::str::FromStr;
 mod algorithms;
 mod error;
 mod float;
+mod two_float;
 
 pub use crate::algorithms::Pi0;
 pub use crate::error::Error;
@@ -94,7 +98,9 @@ pub enum Method {
     /// FWER under arbitrary dependence.
     Bonferroni,
     /// Benjamini–Hochberg step-up procedure (1995) controlling the FDR under
-    /// independence or PRDS. Also aliased as [`Method::BH`] and [`Method::FDR`].
+    /// independence or positive regression dependence on the subset of true
+    /// null hypotheses (PRDS). See [Benjamini & Yekutieli (2001), Theorem 1.2](https://doi.org/10.1214/aos/1013699998).
+    /// Also aliased as [`Method::BH`] and [`Method::FDR`].
     BenjaminiHochberg,
     /// Benjamini–Yekutieli step-up procedure (2001) controlling the FDR under
     /// arbitrary dependence. Also aliased as [`Method::BY`].
@@ -104,8 +110,9 @@ pub enum Method {
     QValue(Pi0),
     /// Two-stage adaptive Benjamini–Hochberg FDR procedure.
     ///
-    /// If BH rejects `0 < r < n` hypotheses at level `alpha`, it runs again
-    /// at `alpha * n / (n - r)`. Each adjusted p-value is the smallest
+    /// If BH rejects some but not all of the `n` hypotheses at level `alpha`,
+    /// it runs again at `alpha * n / (n - rejected)`, where `rejected` is the
+    /// first pass's rejection count. Each adjusted p-value is the smallest
     /// `alpha` at which the procedure rejects that hypothesis.
     TwoStageBH,
     /// Two-stage sharpened FDR procedure (Benjamini, Krieger, & Yekutieli,
@@ -117,15 +124,9 @@ pub enum Method {
     TwoStageBKY,
     /// Šidák correction (`1 - (1 - p)^n`, Šidák, 1967) controlling the FWER
     /// under independence or non-negative dependence.
-    ///
-    /// Requires the `std` feature (enabled by default).
-    #[cfg(feature = "std")]
     Sidak,
     /// Holm–Šidák step-down method controlling the FWER under independence or
     /// non-negative dependence.
-    ///
-    /// Requires the `std` feature (enabled by default).
-    #[cfg(feature = "std")]
     HolmSidak,
     /// Pass-through; leaves the input p-values unchanged.
     None,
@@ -149,9 +150,7 @@ impl Method {
         Self::Bonferroni,
         Self::BenjaminiHochberg,
         Self::BenjaminiYekutieli,
-        #[cfg(feature = "std")]
         Self::Sidak,
-        #[cfg(feature = "std")]
         Self::HolmSidak,
         Self::QValue(Pi0::bootstrap()),
         Self::TwoStageBH,
@@ -181,9 +180,7 @@ impl Method {
             Self::Holm => "holm",
             Self::QValue(_) => "qvalue",
             Self::BenjaminiYekutieli => "BY",
-            #[cfg(feature = "std")]
             Self::Sidak => "sidak",
-            #[cfg(feature = "std")]
             Self::HolmSidak => "holm-sidak",
             Self::Hochberg => "hochberg",
             Self::Hommel => "hommel",
@@ -258,7 +255,6 @@ impl Method {
     fn dispatch<T: Float>(self, p: &mut [T], explicit_n: Option<usize>) -> Result<(), Error> {
         match self {
             Self::Bonferroni => algorithms::bonferroni(p, explicit_n),
-            #[cfg(feature = "std")]
             Self::Sidak => algorithms::sidak(p, explicit_n),
             Self::None => algorithms::none(p, explicit_n),
             other => other.dispatch_iter(p.iter_mut(), explicit_n),
@@ -346,14 +342,12 @@ impl Method {
             Self::Holm => algorithms::holm(iter, explicit_n),
             Self::QValue(pi0) => algorithms::qvalue(iter, explicit_n, pi0),
             Self::BenjaminiYekutieli => algorithms::benjamini_yekutieli(iter, explicit_n),
-            #[cfg(feature = "std")]
             Self::Sidak => algorithms::sidak_iter(iter, explicit_n),
-            #[cfg(feature = "std")]
             Self::HolmSidak => algorithms::holm_sidak(iter, explicit_n),
             Self::Hochberg => algorithms::hochberg(iter, explicit_n),
             Self::Hommel => algorithms::hommel(iter, explicit_n),
-            Self::TwoStageBKY => algorithms::two_stage::<T, I, true>(iter, explicit_n),
-            Self::TwoStageBH => algorithms::two_stage::<T, I, false>(iter, explicit_n),
+            Self::TwoStageBH => algorithms::two_stage_bh(iter, explicit_n),
+            Self::TwoStageBKY => algorithms::two_stage_bky(iter, explicit_n),
             Self::None => algorithms::none_iter(iter, explicit_n),
         }
     }
@@ -374,10 +368,9 @@ impl FromStr for Method {
     ///
     /// Accepts canonical names (`"holm"`, `"hochberg"`, `"hommel"`,
     /// `"bonferroni"`, `"BH"`, `"BY"`, `"fdr"`, `"qvalue"`, `"tsbh"`,
-    /// `"tsbky"`, `"none"`, and with the `std` feature `"sidak"`,
-    /// `"holm-sidak"`) as well as R / `statsmodels` aliases
-    /// (`"simes-hochberg"`, `"fdr_bh"`, `"fdr_by"`, `"fdr_tsbh"`,
-    /// `"fdr_tsbky"`, `"fdr_twostage"`, `"benjamini-hochberg"`,
+    /// `"tsbky"`, `"sidak"`, `"holm-sidak"`, `"none"`) as well as R /
+    /// `statsmodels` aliases (`"simes-hochberg"`, `"fdr_bh"`, `"fdr_by"`,
+    /// `"fdr_tsbh"`, `"fdr_tsbky"`, `"fdr_twostage"`, `"benjamini-hochberg"`,
     /// `"benjamini-yekutieli"`, `"storey"`, `"q-value"`, `"holm_sidak"`).
     ///
     /// Parsing [`Method::QValue`] uses [`Pi0::default`].
@@ -413,7 +406,6 @@ impl FromStr for Method {
             return Ok(Self::BenjaminiYekutieli);
         }
 
-        #[cfg(feature = "std")]
         if s.eq_ignore_ascii_case("sidak") {
             return Ok(Self::Sidak);
         } else if s.eq_ignore_ascii_case("holm-sidak") || s.eq_ignore_ascii_case("holm_sidak") {
@@ -503,10 +495,7 @@ mod tests {
         assert_eq!(Method::FDR, Method::BenjaminiHochberg);
         assert_eq!(Method::BY, Method::BenjaminiYekutieli);
 
-        #[cfg(feature = "std")]
         assert_eq!(Method::ALL.len(), 12);
-        #[cfg(not(feature = "std"))]
-        assert_eq!(Method::ALL.len(), 10);
         for &method in Method::ALL {
             let s = method.to_string();
             assert_eq!(s, method.as_str());
@@ -547,13 +536,9 @@ mod tests {
             ("fdr_tsbky", Method::TwoStageBKY),
             ("fdr_twostage", Method::TwoStageBKY),
             ("two-stage-bky", Method::TwoStageBKY),
-            #[cfg(feature = "std")]
             ("sidak", Method::Sidak),
-            #[cfg(feature = "std")]
             ("SIDAK", Method::Sidak),
-            #[cfg(feature = "std")]
             ("holm-sidak", Method::HolmSidak),
-            #[cfg(feature = "std")]
             ("Holm_Sidak", Method::HolmSidak),
             ("none", Method::None),
             ("NONE", Method::None),
@@ -944,9 +929,7 @@ mod tests {
                     .expect("valid");
             let tsbh = adjusted_with_n(&p, Method::TwoStageBH, n).expect("valid");
             let tsbky = adjusted_with_n(&p, Method::TwoStageBKY, n).expect("valid");
-            #[cfg(feature = "std")]
             let sidak = adjusted_with_n(&p, Method::Sidak, n).expect("valid");
-            #[cfg(feature = "std")]
             let holm_sidak = adjusted_with_n(&p, Method::HolmSidak, n).expect("valid");
 
             let eps = 1e-13;
@@ -963,12 +946,9 @@ mod tests {
                 prop_assert!(bh[i] + eps >= tsbh[i], "bh < tsbh at {i}");
                 let expected_bky = (tsbh[i] / (1.0 - tsbh[i])).min(1.0);
                 prop_assert!((expected_bky - tsbky[i]).abs() <= eps, "tsbky at {i}");
-                #[cfg(feature = "std")]
-                {
-                    prop_assert!(bonf[i] + eps >= sidak[i], "bonf < sidak at {i}");
-                    prop_assert!(sidak[i] + eps >= holm_sidak[i], "sidak < holm_sidak at {i}");
-                    prop_assert!(holm[i] + eps >= holm_sidak[i], "holm < holm_sidak at {i}");
-                }
+                prop_assert!(bonf[i] + eps >= sidak[i], "bonf < sidak at {i}");
+                prop_assert!(sidak[i] + eps >= holm_sidak[i], "sidak < holm_sidak at {i}");
+                prop_assert!(holm[i] + eps >= holm_sidak[i], "holm < holm_sidak at {i}");
             }
         }
 
