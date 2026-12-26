@@ -28,20 +28,20 @@ use alloc::vec::Vec;
 use crate::two_float::TwoFloat;
 use crate::{Error, Float};
 
-fn apply_elementwise<T: Float>(
+fn apply_unsorted_slice<T: Float>(
     p: &mut [T],
     explicit_n: Option<usize>,
     f: impl FnOnce(&mut [T], usize, usize),
 ) -> Result<(), Error> {
     let non_nan_len = validate_slice(p)?;
     let n = resolve_n(explicit_n, non_nan_len)?;
-    if n > 1 && non_nan_len > 0 {
+    if non_nan_len > 0 {
         f(p, n, non_nan_len);
     }
     Ok(())
 }
 
-fn apply_iter<'a, T, I>(
+fn apply_unsorted_iter<'a, T, I>(
     iter: I,
     explicit_n: Option<usize>,
     f: impl FnOnce(&mut [&mut T], usize),
@@ -51,9 +51,8 @@ where
     I: Iterator<Item = &'a mut T>,
 {
     let mut slots = collect_iter(iter)?;
-    let non_nan_len = slots.len();
-    let n = resolve_n(explicit_n, non_nan_len)?;
-    if n > 1 && non_nan_len > 0 {
+    let n = resolve_n(explicit_n, slots.len())?;
+    if !slots.is_empty() {
         f(&mut slots, n);
     }
     Ok(())
@@ -68,13 +67,10 @@ where
     T: Float + 'a,
     I: Iterator<Item = &'a mut T>,
 {
-    let mut slots = collect_iter(iter)?;
-    let n = resolve_n(explicit_n, slots.len())?;
-    if !slots.is_empty() {
-        sort_slots(&mut slots);
-        f(&mut slots, n);
-    }
-    Ok(())
+    apply_unsorted_iter(iter, explicit_n, |slots, n| {
+        sort_slots(slots);
+        f(slots, n);
+    })
 }
 
 /// Outlined from `apply_sorted_iter` so `sort_unstable_by_key` is monomorphized

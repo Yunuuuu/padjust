@@ -1,9 +1,21 @@
 use crate::{Error, Float};
 
-use super::{apply_elementwise, apply_iter, clamp_one};
+use super::{apply_unsorted_iter, apply_unsorted_slice, clamp_one};
 
 pub(crate) fn bonferroni<T: Float>(p: &mut [T], explicit_n: Option<usize>) -> Result<(), Error> {
-    apply_elementwise(p, explicit_n, bonferroni_elementwise_impl)
+    apply_unsorted_slice(p, explicit_n, |p, n, non_nan_len| {
+        if non_nan_len == p.len() {
+            for x in p.iter_mut() {
+                bonferroni_scale(x, n);
+            }
+        } else {
+            for x in p.iter_mut() {
+                if !x.is_nan() {
+                    bonferroni_scale(x, n);
+                }
+            }
+        }
+    })
 }
 
 pub(crate) fn bonferroni_iter<'a, T, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
@@ -11,34 +23,16 @@ where
     T: Float + 'a,
     I: Iterator<Item = &'a mut T>,
 {
-    apply_iter(iter, explicit_n, bonferroni_impl)
+    apply_unsorted_iter(iter, explicit_n, |slots, n| {
+        for slot in slots {
+            bonferroni_scale(*slot, n);
+        }
+    })
 }
 
-fn bonferroni_elementwise_impl<T: Float>(p: &mut [T], n: usize, non_nan_len: usize) {
-    // Bonferroni: scale each non-NaN value in `p` by `n`, capped at `1.0`.
-    let nf = n as f64;
-    if non_nan_len == p.len() {
-        for x in p.iter_mut() {
-            let value: f64 = (*x).into();
-            *x = T::from_f64(clamp_one(nf * value));
-        }
-    } else {
-        for x in p.iter_mut() {
-            if !x.is_nan() {
-                let value: f64 = (*x).into();
-                *x = T::from_f64(clamp_one(nf * value));
-            }
-        }
-    }
-}
-
-fn bonferroni_impl<T: Float>(slots: &mut [&mut T], n: usize) {
-    // Bonferroni: scale each value in `slots` by `n`, capped at `1.0`.
-    let nf = n as f64;
-    for slot in slots.iter_mut() {
-        let p: f64 = (**slot).into();
-        **slot = T::from_f64(clamp_one(nf * p));
-    }
+fn bonferroni_scale<T: Float>(p: &mut T, n: usize) {
+    let value: f64 = (*p).into();
+    *p = T::from_f64(clamp_one(value * n as f64));
 }
 
 #[cfg(test)]

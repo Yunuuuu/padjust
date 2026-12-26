@@ -1,10 +1,19 @@
 use crate::two_float::TwoFloat;
 use crate::{Error, Float};
 
-use super::{apply_elementwise, apply_iter};
+use super::{apply_unsorted_iter, apply_unsorted_slice};
+
+// Since `(1 - p)^exp <= e^(-p * exp)` and `e^(-37.5) < 2^-54 = 0.5 * ulp(1.0-)`,
+// any input with `p * exp > 37.5` rounds to `1.0` in `f64`.
+const SATURATE: f64 = 37.5;
 
 pub(crate) fn sidak<T: Float>(p: &mut [T], explicit_n: Option<usize>) -> Result<(), Error> {
-    apply_elementwise(p, explicit_n, sidak_elementwise_impl)
+    apply_unsorted_slice(p, explicit_n, |p, n, _| {
+        let saturate_p = saturate_threshold(n);
+        for x in p {
+            sidak_scale_element(x, n, saturate_p);
+        }
+    })
 }
 
 pub(crate) fn sidak_iter<'a, T, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
@@ -12,28 +21,26 @@ where
     T: Float + 'a,
     I: Iterator<Item = &'a mut T>,
 {
-    apply_iter(iter, explicit_n, sidak_impl)
+    apply_unsorted_iter(iter, explicit_n, |slots, n| {
+        let saturate_p = saturate_threshold(n);
+        for slot in slots {
+            sidak_scale_element(*slot, n, saturate_p);
+        }
+    })
 }
 
-fn sidak_elementwise_impl<T: Float>(p: &mut [T], n: usize, non_nan_len: usize) {
-    // Šidák (1967): `1 - (1 - x)^n` for each non-NaN element `x` in `p`.
-    if non_nan_len == p.len() {
-        for x in p.iter_mut() {
-            *x = T::from_f64(sidak_scale((*x).into(), n));
-        }
-    } else {
-        for x in p.iter_mut() {
-            if !x.is_nan() {
-                *x = T::from_f64(sidak_scale((*x).into(), n));
-            }
-        }
-    }
+#[inline]
+fn saturate_threshold(n: usize) -> f64 {
+    (SATURATE / (n as f64)) * (1.0 + 4.0 * f64::EPSILON)
 }
 
-fn sidak_impl<T: Float>(slots: &mut [&mut T], n: usize) {
-    // Šidák (1967): `1 - (1 - **slot)^n` for each `slot` in `slots`.
-    for slot in slots.iter_mut() {
-        **slot = T::from_f64(sidak_scale((**slot).into(), n));
+#[inline]
+fn sidak_scale_element<T: Float>(p: &mut T, n: usize, saturate_p: f64) {
+    let value: f64 = (*p).into();
+    if value > saturate_p {
+        *p = T::ONE;
+    } else if value > 0.0 {
+        *p = T::from_f64(sidak_scale(value, n));
     }
 }
 
@@ -43,12 +50,7 @@ fn sidak_impl<T: Float>(slots: &mut [&mut T], n: usize) {
 /// value `p`. Each bit doubles the exponent, then a set bit adds one.
 /// Updating the adjusted value directly avoids subtracting nearly equal
 /// numbers when `p` is small.
-#[inline]
 pub(super) fn sidak_scale(p: f64, exp: usize) -> f64 {
-    // Since `(1 - p)^exp <= e^(-p * exp)` and `e^(-37.5) < 2^-54 = 0.5 * ulp(1.0-)`,
-    // any input with `p * exp > 37.5` rounds to `1.0` in `f64`.
-    const SATURATE: f64 = 37.5;
-
     if p == 0.0 || exp <= 1 {
         return p;
     }
@@ -241,7 +243,11 @@ mod tests {
     fn sidak_retains_small_corrections_across_power_steps() {
         // Reference values rounded once from the exact rational power.
         for (p, exp, expected) in [
-            (8.881_784_197_001_256e-16, 5, 4.440_892_098_500_621e-15_f64),
+            // These lose one step without the product error in the square
+            // and in the odd-exponent increment, respectively.
+            (3.0 / 16.0, 27, 0.996_325_223_075_634_4_f64),
+            (5.0 / 32.0, 13, 0.890_155_272_474_487_4),
+            (8.881_784_197_001_256e-16, 5, 4.440_892_098_500_621e-15),
             (8.881_784_197_001_268e-16, 14, 1.243_449_787_580_170_4e-14),
         ] {
             assert_eq!(sidak_scale(p, exp).to_bits(), expected.to_bits());
@@ -272,6 +278,22 @@ mod tests {
             sidak_scale(f64::from_bits(1), count + 3).to_bits(),
             0x0020_0000_0000_0001
         );
+    }
+
+    #[test]
+    fn sidak_slice_matches_iter_across_chunk_boundaries() {
+        let mut slice = [0.9_f64; 130];
+        slice[64] = f64::from_bits(0x7ff8_0000_0000_0042);
+        slice[128] = f64::from_bits(0x394f_ffff_ffff_ffff);
+        slice[129] = -0.0;
+        let mut iter = slice;
+
+        sidak(&mut slice, None).unwrap();
+        sidak_iter(iter.iter_mut(), None).unwrap();
+        assert_eq!(slice.map(f64::to_bits), iter.map(f64::to_bits));
+        assert_eq!(slice[0].to_bits(), 1.0_f64.to_bits());
+        assert_eq!(slice[64].to_bits(), 0x7ff8_0000_0000_0042);
+        assert_eq!(slice[129].to_bits(), (-0.0_f64).to_bits());
     }
 
     #[test]
