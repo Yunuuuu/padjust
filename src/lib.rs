@@ -611,7 +611,7 @@ mod tests {
                 0.02,
             ],
             1e-15,
-            "explicit n == non_nan_len",
+            "explicit n == n_non_nan",
         );
     }
 
@@ -956,13 +956,13 @@ mod tests {
         fn permutation_invariance_and_default_n_equivalence(
             p in pvalues_with_nans(40),
         ) {
-            let non_nan_len = p.iter().filter(|x| !x.is_nan()).count();
+            let n_non_nan = p.iter().filter(|x| !x.is_nan()).count();
             let mut rev = p.clone();
             rev.reverse();
 
             for &method in Method::ALL {
                 let fwd = adjusted(&p, method).expect("valid");
-                let explicit = adjusted_with_n(&p, method, non_nan_len).expect("valid");
+                let explicit = adjusted_with_n(&p, method, n_non_nan).expect("valid");
                 let mut bwd = adjusted(&rev, method).expect("valid");
                 bwd.reverse();
 
@@ -985,8 +985,8 @@ mod tests {
             extra1 in 0_usize..=15,
             delta in 1_usize..=20,
         ) {
-            let non_nan_len = p.iter().filter(|x| !x.is_nan()).count();
-            let n1 = non_nan_len + extra1;
+            let n_non_nan = p.iter().filter(|x| !x.is_nan()).count();
+            let n1 = n_non_nan + extra1;
             let n2 = n1 + delta;
 
             for &method in Method::ALL {
@@ -1013,8 +1013,8 @@ mod tests {
             p in pvalues_with_nans(150),
             extra_n in 0_usize..=20,
         ) {
-            let non_nan_len = p.iter().filter(|x| !x.is_nan()).count();
-            let n = non_nan_len + extra_n;
+            let n_non_nan = p.iter().filter(|x| !x.is_nan()).count();
+            let n = n_non_nan + extra_n;
 
             for &method in Method::ALL {
                 let mut via_slice = p.clone();
@@ -1038,8 +1038,8 @@ mod tests {
             p in pvalues_with_nans_f32(48),
             extra_n in 0_usize..=20,
         ) {
-            let non_nan_len = p.iter().filter(|x| !x.is_nan()).count();
-            let n = non_nan_len + extra_n;
+            let n_non_nan = p.iter().filter(|x| !x.is_nan()).count();
+            let n = n_non_nan + extra_n;
             let p64: Vec<f64> = p.iter().map(|&x| f64::from(x)).collect();
 
             for &method in Method::ALL {

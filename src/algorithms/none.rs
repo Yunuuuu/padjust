@@ -3,8 +3,8 @@ use crate::{Error, Float};
 use super::{resolve_n, validate_iter, validate_slice};
 
 pub(crate) fn none<T: Float>(p: &[T], explicit_n: Option<usize>) -> Result<(), Error> {
-    let non_nan_len = validate_slice(p)?;
-    resolve_n(explicit_n, non_nan_len)?;
+    let n_non_nan = validate_slice(p)?;
+    resolve_n(explicit_n, n_non_nan)?;
     Ok(())
 }
 
@@ -13,8 +13,8 @@ where
     T: Float + 'a,
     I: Iterator<Item = &'a mut T>,
 {
-    let non_nan_len = validate_iter(iter.map(|s| *s))?;
-    resolve_n(explicit_n, non_nan_len)?;
+    let n_non_nan = validate_iter(iter.map(|s| *s))?;
+    resolve_n(explicit_n, n_non_nan)?;
     Ok(())
 }
 

@@ -86,14 +86,14 @@ fn sort_slots<T: Float>(slots: &mut [&mut T]) {
 }
 
 #[inline]
-fn resolve_n(explicit_n: Option<usize>, non_nan_len: usize) -> Result<usize, Error> {
+fn resolve_n(explicit_n: Option<usize>, n_non_nan: usize) -> Result<usize, Error> {
     match explicit_n {
-        Some(n) if n < non_nan_len => Err(Error::InvalidCount {
+        Some(n) if n < n_non_nan => Err(Error::InvalidCount {
             n,
-            min_n: non_nan_len,
+            min_n: n_non_nan,
         }),
         Some(n) => Ok(n),
-        None => Ok(non_nan_len),
+        None => Ok(n_non_nan),
     }
 }
 
@@ -102,7 +102,7 @@ fn validate_slice<T: Float>(p: &[T]) -> Result<usize, Error> {
     // LLVM can auto-vectorize validation and non-NaN counting.
     const CHUNK: usize = 64;
 
-    let mut non_nan_len = 0_usize;
+    let mut n_non_nan = 0_usize;
     let chunks = p.chunks_exact(CHUNK);
     let remainder = chunks.remainder();
 
@@ -129,13 +129,13 @@ fn validate_slice<T: Float>(p: &[T]) -> Result<usize, Error> {
             }
             unreachable!();
         }
-        non_nan_len += chunk_non_nan;
+        n_non_nan += chunk_non_nan;
     }
 
     let base = p.len() - remainder.len();
     for (offset, &value) in remainder.iter().enumerate() {
         if (T::ZERO..=T::ONE).contains(&value) {
-            non_nan_len += 1;
+            n_non_nan += 1;
         } else if !value.is_nan() {
             return Err(Error::InvalidPValue {
                 index: base + offset,
@@ -143,14 +143,14 @@ fn validate_slice<T: Float>(p: &[T]) -> Result<usize, Error> {
             });
         }
     }
-    Ok(non_nan_len)
+    Ok(n_non_nan)
 }
 
 fn validate_iter<T: Float, I: Iterator<Item = T>>(iter: I) -> Result<usize, Error> {
-    let mut non_nan_len = 0_usize;
+    let mut n_non_nan = 0_usize;
     for (index, value) in iter.enumerate() {
         if (T::ZERO..=T::ONE).contains(&value) {
-            non_nan_len += 1;
+            n_non_nan += 1;
         } else if !value.is_nan() {
             return Err(Error::InvalidPValue {
                 index,
@@ -158,7 +158,7 @@ fn validate_iter<T: Float, I: Iterator<Item = T>>(iter: I) -> Result<usize, Erro
             });
         }
     }
-    Ok(non_nan_len)
+    Ok(n_non_nan)
 }
 
 fn collect_iter<'a, T, I>(mut iter: I) -> Result<Vec<&'a mut T>, Error>
