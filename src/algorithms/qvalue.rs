@@ -5,7 +5,8 @@ use crate::two_float::TwoFloat;
 use crate::utils::apply_sorted_iter;
 use crate::{Error, Float};
 
-use super::benjamini_hochberg::benjamini_hochberg_scale;
+use super::benjamini_hochberg::{benjamini_hochberg_ratio, benjamini_hochberg_scale};
+use super::fused_scale;
 
 pub(crate) fn qvalue<'a, T, I>(iter: I, explicit_n: Option<usize>, mode: Pi0) -> Result<(), Error>
 where
@@ -21,10 +22,31 @@ fn qvalue_impl<T: Float>(slots: &mut [&mut T], n: usize, mode: Pi0) {
     if n <= 1 && !matches!(mode.0, Pi0Kind::Fixed(_)) {
         return;
     }
-    let Some(pi0) = estimate_pi0(slots, n, mode) else {
-        return benjamini_hochberg_scale(slots, n.into(), 1.0);
-    };
-    benjamini_hochberg_scale(slots, pi0 * n, pi0.hi());
+    match estimate_scale(slots, n, mode) {
+        None => benjamini_hochberg_scale(slots, n.into(), 1.0),
+        Some(QValueScale::Direct { scale, cap }) => {
+            benjamini_hochberg_scale(slots, scale, cap);
+        }
+        Some(QValueScale::Ratio {
+            numerator,
+            denom,
+            cap,
+        }) => {
+            benjamini_hochberg_ratio::<T, false>(slots, numerator, denom, cap);
+        }
+    }
+}
+
+enum QValueScale {
+    Direct {
+        scale: TwoFloat,
+        cap: f64,
+    },
+    Ratio {
+        numerator: TwoFloat,
+        denom: TwoFloat,
+        cap: f64,
+    },
 }
 
 /// Validated estimator for the proportion of true null hypotheses `pi0` used
@@ -212,11 +234,33 @@ fn count_at_least<T: Float>(sorted: &[&mut T], n: usize, lambda: f64) -> usize {
     n - idx
 }
 
-/// Evaluates `w / (n * (1 - lambda))` as a `TwoFloat` for `0.0 <= lambda < 1.0`.
+/// Evaluates `w / (1 - lambda)` as a `TwoFloat` for `0.0 <= lambda < 1.0`.
 #[inline]
-fn pi0_at_lambda(w: usize, n: usize, lambda: f64) -> TwoFloat {
+fn scale_at_lambda(w: usize, lambda: f64) -> TwoFloat {
+    w / TwoFloat::new_sub(1.0, lambda)
+}
+
+/// Returns the uncapped `Ratio` scale `(w, 1 - lambda)` when `w < n * (1 - lambda)`,
+/// avoiding an intermediate division before per-rank scaling.
+#[inline]
+fn ratio_at_lambda(w: usize, n: usize, lambda: f64) -> Option<QValueScale> {
+    if w == 0 {
+        return None;
+    }
     let one_minus_l = TwoFloat::new_sub(1.0, lambda);
-    w / (n * one_minus_l)
+    let denom_n = one_minus_l * n;
+    let w_tf = TwoFloat::from(w);
+    if w_tf >= denom_n {
+        return Some(QValueScale::Direct {
+            scale: n.into(),
+            cap: 1.0,
+        });
+    }
+    Some(QValueScale::Ratio {
+        numerator: w_tf,
+        denom: one_minus_l,
+        cap: fused_scale(1.0, w_tf, denom_n),
+    })
 }
 
 /// Counts total hypotheses `>= lambda` across the default 19-point grid.
@@ -237,15 +281,15 @@ fn quantile_10_of_19(mut values: [TwoFloat; 19]) -> TwoFloat {
     if hi == lo { lo } else { (lo + 4.0 * hi) / 5.0 }
 }
 
-/// Estimates `pi0` as a `TwoFloat` in `(0.0, 1.0]`, returning `None` when the
-/// estimator degenerates and should fall back to BH.
-fn estimate_pi0<T: Float>(sorted: &[&mut T], n: usize, mode: Pi0) -> Option<TwoFloat> {
-    let raw = match mode.0 {
-        Pi0Kind::Fixed(pi0) => return Some(TwoFloat::from(pi0)),
-        Pi0Kind::Lambda(lambda) => {
-            let w = count_at_least(sorted, n, lambda);
-            pi0_at_lambda(w, n, lambda)
-        }
+/// Estimates the BH scaling factor and cap, returning `None` when the estimator
+/// degenerates and should fall back to BH.
+fn estimate_scale<T: Float>(sorted: &[&mut T], n: usize, mode: Pi0) -> Option<QValueScale> {
+    match mode.0 {
+        Pi0Kind::Fixed(pi0) => Some(QValueScale::Direct {
+            scale: TwoFloat::from(pi0) * n,
+            cap: pi0,
+        }),
+        Pi0Kind::Lambda(lambda) => ratio_at_lambda(count_at_least(sorted, n, lambda), n, lambda),
         Pi0Kind::Bootstrap => {
             let counts = grid_counts(sorted, n);
             if counts[LAMBDA_GRID.len() - 1] == 0 {
@@ -273,29 +317,32 @@ fn estimate_pi0<T: Float>(sorted: &[&mut T], n: usize, mode: Pi0) -> Option<TwoF
                     best_j = j;
                 }
             }
-            // Refine the winning grid point with a single exact division.
-            pi0_at_lambda(counts[best_j], n, LAMBDA_GRID[best_j])
+            ratio_at_lambda(counts[best_j], n, LAMBDA_GRID[best_j])
         }
         Pi0Kind::Smoother => {
             let counts = grid_counts(sorted, n);
             if counts[LAMBDA_GRID.len() - 1] == 0 {
                 return None;
             }
-            let mut acc = TwoFloat::ZERO;
+            let mut raw_scale = TwoFloat::ZERO;
             for j in 0..LAMBDA_GRID.len() {
-                acc += SMOOTHER_WEIGHTS[j] * pi0_at_lambda(counts[j], n, LAMBDA_GRID[j]);
+                raw_scale += SMOOTHER_WEIGHTS[j] * scale_at_lambda(counts[j], LAMBDA_GRID[j]);
             }
-            acc
+            if raw_scale <= 0.0 {
+                return None;
+            }
+            if raw_scale >= n {
+                return Some(QValueScale::Direct {
+                    scale: n.into(),
+                    cap: 1.0,
+                });
+            }
+            Some(QValueScale::Direct {
+                scale: raw_scale,
+                cap: (raw_scale / n).hi(),
+            })
         }
-    };
-
-    if raw <= 0.0 {
-        return None;
     }
-    if raw >= 1.0 {
-        return Some(TwoFloat::ONE);
-    }
-    Some(raw)
 }
 
 #[cfg(test)]
@@ -368,6 +415,16 @@ mod tests {
         let mode = Pi0::lambda(f64::EPSILON / 8.0).expect("valid");
         qvalue(tail.iter_mut(), Some(n + 1), mode).expect("valid p-value");
         assert_eq!(tail[0].to_bits(), 0.05_f64.to_bits() + 1);
+
+        // Even when `pi0 * n < 2^53`, `n > 2^53` must still refine midpoint rounding.
+        let mut shrunk = [1.110_223_024_625_156_6e-17_f64];
+        qvalue(
+            shrunk.iter_mut(),
+            Some((1_usize << 56) + 5),
+            Pi0::fixed(0.0625).expect("valid"),
+        )
+        .expect("valid p-value");
+        assert_eq!(shrunk[0].to_bits(), 0.050_000_000_000_000_01_f64.to_bits());
     }
 
     #[test]
@@ -387,6 +444,45 @@ mod tests {
         for (g, w) in p.iter().zip([0.02, 0.02, 0.04, 0.4]) {
             assert!((g - w).abs() <= 1e-15, "got {g}, want {w}");
         }
+
+        // Exact `p * 1 / ((1 - lambda) * 4)` lies ~1.25e-16 ULP above `0.05 + 0.5 ULP`;
+        // keeping `1 - lambda` in the denominator avoids intermediate division drift.
+        let mut critical = [0.0_f64, 0.0, 0.0, 0.133_333_333_333_333_33, 1.0];
+        qvalue(
+            critical.iter_mut(),
+            None,
+            Pi0::lambda(0.333_333_333_333_333_4).expect("valid"),
+        )
+        .expect("valid p-values");
+        assert_eq!(
+            critical[3].to_bits(),
+            0.050_000_000_000_000_01_f64.to_bits()
+        );
+
+        // Fixed `pi0 = 0.8`, `n = 9`: exact `p * 0.8 * 9` lies ~2.78e-17 ULP above
+        // `0.05 + 0.5 ULP`, requiring midpoint refinement even for small `n`.
+        let mut fixed_crit = [1.0_f64; 9];
+        fixed_crit[0] = 0.006_944_444_444_444_445;
+        qvalue(fixed_crit.iter_mut(), None, Pi0::fixed(0.8).expect("valid"))
+            .expect("valid p-values");
+        assert_eq!(
+            fixed_crit[0].to_bits(),
+            0.050_000_000_000_000_01_f64.to_bits()
+        );
+
+        // Exact `0.04081716198548949 * 0.6124874632118594 * 2` requires exact
+        // `TwoFloat::new_mul` (54-bit truncated low products drop the deciding bit).
+        let mut mul_crit = [0.0_f64, 0.040_817_161_985_489_49, 1.0, 1.0];
+        qvalue(
+            mul_crit.iter_mut(),
+            None,
+            Pi0::fixed(0.612_487_463_211_859_4).expect("valid"),
+        )
+        .expect("valid p-values");
+        assert_eq!(
+            mul_crit[1].to_bits(),
+            0.050_000_000_000_000_01_f64.to_bits()
+        );
     }
 
     #[test]

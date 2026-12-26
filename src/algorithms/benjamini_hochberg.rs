@@ -3,7 +3,7 @@ use crate::utils::apply_sorted_iter;
 use crate::{Error, Float};
 
 use super::{
-    fused_scale, is_large_two_float, is_large_usize, min_non_nan, upper_bound, usize_to_two_float,
+    fused_scale, is_large_usize, min_non_nan, upper_bound, usize_to_f64, usize_to_two_float,
 };
 
 pub(crate) fn benjamini_hochberg<'a, T, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
@@ -24,28 +24,79 @@ pub(super) fn benjamini_hochberg_scale<T: Float>(
     scale: TwoFloat,
     initial_min: f64,
 ) {
-    if is_large_two_float(scale) || is_large_usize(slots.len()) {
-        benjamini_hochberg_scale_impl::<T, true>(slots, scale, initial_min);
+    benjamini_hochberg_ratio::<T, true>(slots, scale, TwoFloat::ONE, initial_min);
+}
+
+/// Reverse cumulative minimum of `(p * scale) / (denom_scale * rank)`, capped at
+/// `initial_min`. Keeping `denom_scale` in the denominator avoids an intermediate
+/// division when `scale = w` and `denom_scale = 1 - lambda`.
+pub(super) fn benjamini_hochberg_ratio<T: Float, const UNIT_DENOM: bool>(
+    slots: &mut [&mut T],
+    scale: TwoFloat,
+    denom_scale: TwoFloat,
+    initial_min: f64,
+) {
+    #[cold]
+    fn benjamini_hochberg_ratio_large_cold<T: Float, const UNIT_DENOM: bool>(
+        slots: &mut [&mut T],
+        scale: TwoFloat,
+        denom_scale: TwoFloat,
+        initial_min: f64,
+    ) {
+        benjamini_hochberg_ratio_impl::<T, true, UNIT_DENOM>(
+            slots,
+            scale,
+            denom_scale,
+            initial_min,
+        );
+    }
+
+    if is_large_usize(slots.len()) {
+        benjamini_hochberg_ratio_large_cold::<T, UNIT_DENOM>(
+            slots,
+            scale,
+            denom_scale,
+            initial_min,
+        );
     } else {
-        benjamini_hochberg_scale_impl::<T, false>(slots, scale, initial_min);
+        benjamini_hochberg_ratio_impl::<T, false, UNIT_DENOM>(
+            slots,
+            scale,
+            denom_scale,
+            initial_min,
+        );
     }
 }
 
-fn benjamini_hochberg_scale_impl<T: Float, const LARGE: bool>(
+fn benjamini_hochberg_ratio_impl<T: Float, const LARGE: bool, const UNIT_DENOM: bool>(
     slots: &mut [&mut T],
     scale: TwoFloat,
+    denom_scale: TwoFloat,
     mut running_min: f64,
 ) {
     let lp = slots.len();
-    let mut bound = upper_bound(running_min);
+    let mut bound = upper_bound(if UNIT_DENOM {
+        running_min
+    } else {
+        running_min * denom_scale.hi()
+    });
     for (step, slot) in slots.iter_mut().rev().enumerate() {
         if running_min > 0.0_f64 {
             let rank = lp - step;
             let p: f64 = (**slot).into();
-            if p * scale.hi() <= bound * rank as f64 {
-                let denom = usize_to_two_float::<LARGE>(rank);
-                running_min = min_non_nan(running_min, fused_scale::<LARGE>(p, scale, denom));
-                bound = upper_bound(running_min);
+            if p * scale.hi() <= bound * usize_to_f64::<LARGE>(rank) {
+                let rank_tf = usize_to_two_float::<LARGE>(rank);
+                let denom = if UNIT_DENOM {
+                    rank_tf
+                } else {
+                    denom_scale * rank_tf
+                };
+                running_min = min_non_nan(running_min, fused_scale(p, scale, denom));
+                bound = upper_bound(if UNIT_DENOM {
+                    running_min
+                } else {
+                    running_min * denom_scale.hi()
+                });
             }
         }
         **slot = T::from_f64(running_min);

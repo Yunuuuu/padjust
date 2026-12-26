@@ -23,6 +23,7 @@ pub(crate) use qvalue::qvalue;
 pub(crate) use sidak::{sidak, sidak_iter};
 pub(crate) use two_stage::{two_stage_bh, two_stage_bky};
 
+use crate::fma::fma;
 use crate::two_float::TwoFloat;
 
 // Branchless min/max/clamp helpers for inputs already guaranteed non-`NaN`.
@@ -58,6 +59,8 @@ fn max_non_nan(a: f64, b: f64) -> f64 {
 /// a value `<= x` due to floating-point rounding.
 #[inline]
 fn upper_bound(x: f64) -> f64 {
+    // Keep as separate multiply + add rather than FMA: `f64::from_bits(2)` is
+    // subnormal, which triggers a ~100-cycle microcode assist in x86 `vfmadd`.
     x * (1.0 + 4.0 * f64::EPSILON) + f64::from_bits(2)
 }
 
@@ -67,9 +70,25 @@ fn is_large_usize(n: usize) -> bool {
     n as u128 > 1 << f64::MANTISSA_DIGITS
 }
 
+/// Converts a `usize` count into `f64`.
+///
+/// When `LARGE` is false, callers guarantee `count <= 2^53` (well within
+/// `i64::MAX`), so converting via `i64` uses a single signed `cvtsi2sd`
+/// instruction on baseline x86-64 SSE2 instead of the multi-instruction
+/// unsigned `u64 -> f64` sequence.
 #[inline]
-fn is_large_two_float(scale: TwoFloat) -> bool {
-    scale.hi() >= (1_u64 << f64::MANTISSA_DIGITS) as f64 && scale.lo() != 0.0
+fn usize_to_f64<const LARGE: bool>(count: usize) -> f64 {
+    if LARGE {
+        count as f64
+    } else {
+        #[expect(
+            clippy::cast_possible_wrap,
+            reason = "callers pass counts at most 2^53, which fit non-negatively in i64"
+        )]
+        {
+            count as i64 as f64
+        }
+    }
 }
 
 /// Converts a `usize` count into `TwoFloat`, avoiding the `usize -> TwoFloat`
@@ -79,7 +98,7 @@ fn usize_to_two_float<const LARGE: bool>(count: usize) -> TwoFloat {
     if LARGE {
         TwoFloat::from(count)
     } else {
-        TwoFloat::from(count as f64)
+        TwoFloat::from(usize_to_f64::<false>(count))
     }
 }
 
@@ -94,11 +113,15 @@ const SUBNORMAL_LIFT: f64 = {
 /// Evaluates `(x * numerator) / denominator` for non-negative finite `x` and
 /// positive `TwoFloat` `numerator` and `denominator` without overflow.
 ///
-/// When `LARGE` is true, refines midpoint rounding if `numerator.lo() != 0.0`
-/// so rounding `x * numerator.lo()` cannot flip which side of a midpoint the
-/// result lies on.
-#[inline]
-fn fused_scale<const LARGE: bool>(x: f64, numerator: TwoFloat, denominator: TwoFloat) -> f64 {
+/// Uses a fast error-bounded check (Ziv's strategy) and falls back to
+/// `round_scaled_midpoint` only when the result lands within `16 * EPSILON^2`
+/// of an `f64` rounding midpoint.
+#[inline(always)]
+#[expect(
+    clippy::inline_always,
+    reason = "hot-loop scaling helper; inlining lets TwoStageBKY CSE p * count and eliminates XMM spills"
+)]
+fn fused_scale(x: f64, numerator: TwoFloat, denominator: TwoFloat) -> f64 {
     if x == 0.0 {
         return x;
     }
@@ -107,33 +130,77 @@ fn fused_scale<const LARGE: bool>(x: f64, numerator: TwoFloat, denominator: TwoF
         return x * numerator.hi();
     }
 
-    let product = TwoFloat::new_mul(x, numerator.hi());
-    let quotient = product.hi() / denominator.hi();
+    let prod_hi = x * numerator.hi();
+    let quotient = prod_hi / denominator.hi();
     if quotient >= f64::MIN_POSITIVE * SUBNORMAL_LIFT {
+        // Defer `new_mul_with_fma` until after the normal-range guard so tiny or
+        // subnormal inputs heading to `fused_scale_tiny` never execute a wasted
+        // subnormal FMA.
+        let product = TwoFloat::new_mul_with_fma(x, numerator.hi());
         // Multiply back to find how much of x * numerator the quotient missed.
         // Include the low parts in the remainder so we only correct the quotient once.
-        let back = TwoFloat::new_mul(quotient, denominator.hi());
-        let low = product.lo() + x * numerator.lo() - quotient * denominator.lo();
-        let remainder = (product.hi() - back.hi()) - back.lo() + low;
-        let adjusted = quotient + remainder / denominator.hi();
-        if LARGE && numerator.lo() != 0.0 {
-            return round_scaled_large(x, numerator, denominator, product, adjusted);
+        let remainder = fma(-quotient, denominator.hi(), product.hi())
+            .and_then(|high_rem| {
+                let mid = fma(x, numerator.lo(), product.lo())?;
+                let low = fma(-quotient, denominator.lo(), mid)?;
+                Some(high_rem + low)
+            })
+            .unwrap_or_else(|| {
+                let back = TwoFloat::new_mul(quotient, denominator.hi());
+                let low = product.lo() + x * numerator.lo() - quotient * denominator.lo();
+                (product.hi() - back.hi()) - back.lo() + low
+            });
+        let corr = remainder / denominator.hi();
+        let margin = quotient * (16.0 * f64::EPSILON * f64::EPSILON);
+        let lo = quotient + (corr - margin);
+        let hi = quotient + (corr + margin);
+        #[expect(
+            clippy::float_cmp,
+            reason = "Ziv's test checks whether both interval endpoints round to the same f64"
+        )]
+        if lo == hi {
+            return lo;
         }
-        return adjusted;
+        return round_scaled_midpoint(x, numerator, denominator, product, lo);
     }
 
-    // The correction can underflow even when the quotient is normal.
-    let lifted = ((x * SUBNORMAL_LIFT) * numerator) / denominator;
-    if lifted.hi() >= f64::MIN_POSITIVE * SUBNORMAL_LIFT {
-        return lifted.hi() / SUBNORMAL_LIFT;
+    fused_scale_tiny(x, numerator, denominator)
+}
+
+/// Evaluates `(x * numerator) / denominator` when `quotient` is small enough
+/// that the `TwoFloat` correction can underflow, lifting `x` by `SUBNORMAL_LIFT`.
+#[cold]
+fn fused_scale_tiny(x: f64, numerator: TwoFloat, denominator: TwoFloat) -> f64 {
+    let x_lifted = x * SUBNORMAL_LIFT;
+    let lifted = (x_lifted * numerator) / denominator;
+    if lifted.hi() > f64::MIN_POSITIVE * SUBNORMAL_LIFT {
+        let margin = lifted.hi() * (16.0 * f64::EPSILON * f64::EPSILON);
+        let lo = lifted.hi() + (lifted.lo() - margin);
+        let hi = lifted.hi() + (lifted.lo() + margin);
+        #[expect(
+            clippy::float_cmp,
+            reason = "Ziv's test checks whether both interval endpoints round to the same f64"
+        )]
+        let adjusted = if lo == hi {
+            lo
+        } else {
+            round_scaled_midpoint(
+                x_lifted,
+                numerator,
+                denominator,
+                TwoFloat::new_mul_with_fma(x_lifted, numerator.hi()),
+                lo,
+            )
+        };
+        return adjusted / SUBNORMAL_LIFT;
     }
-    round_scaled_subnormal(lifted)
+    round_scaled_subnormal(lifted, denominator)
 }
 
 /// Rounds `lifted / SUBNORMAL_LIFT` once to the nearest even `f64` for
 /// non-negative `lifted` whose unlifted value lies at or below `f64::MIN_POSITIVE`.
 #[cold]
-fn round_scaled_subnormal(lifted: TwoFloat) -> f64 {
+fn round_scaled_subnormal(lifted: TwoFloat, denominator: TwoFloat) -> f64 {
     const HALF_SUBNORMAL_ULP_LIFTED: f64 = f64::from_bits(1) * SUBNORMAL_LIFT * 0.5;
 
     if lifted.hi() < f64::MIN_POSITIVE {
@@ -143,29 +210,52 @@ fn round_scaled_subnormal(lifted: TwoFloat) -> f64 {
     let err = lifted - s * SUBNORMAL_LIFT;
     let bits = s.to_bits();
     let is_odd = (bits & 1) != 0;
-    if err > HALF_SUBNORMAL_ULP_LIFTED || (err == HALF_SUBNORMAL_ULP_LIFTED && is_odd) {
+    // If `-q * denominator.lo() / denominator.hi()` underflowed inside `TwoFloat::div`,
+    // keep its sign so exact half-ULP ties break in the true direction (e.g., BKY with
+    // `denominator = rank - p * count` rounds `2^-1074 / (2 - 2^-1074)` up to `2^-1074`).
+    let underflowed_low =
+        denominator.lo() != 0.0 && (lifted.hi() * denominator.lo()) / denominator.hi() == 0.0;
+
+    if err > HALF_SUBNORMAL_ULP_LIFTED
+        || (err == HALF_SUBNORMAL_ULP_LIFTED
+            && if underflowed_low {
+                denominator.lo() < 0.0
+            } else {
+                is_odd
+            })
+    {
         f64::from_bits(bits + 1)
-    } else if err < -HALF_SUBNORMAL_ULP_LIFTED || (err == -HALF_SUBNORMAL_ULP_LIFTED && is_odd) {
+    } else if err < -HALF_SUBNORMAL_ULP_LIFTED
+        || (err == -HALF_SUBNORMAL_ULP_LIFTED
+            && if underflowed_low {
+                denominator.lo() > 0.0
+            } else {
+                is_odd
+            })
+    {
         f64::from_bits(bits - 1)
     } else {
         s
     }
 }
 
-/// For large counts, rounding `x * numerator.lo()` can hide which side of a
-/// midpoint the result lies on. Compare the remaining error with half a step
+/// When `fused_scale` lands near an `f64` rounding midpoint, compare the
+/// exact residual `x * numerator - adjusted * denominator` against half a step
 /// before dividing by `denominator`, keeping both parts of each product.
 #[cold]
-fn round_scaled_large(
+fn round_scaled_midpoint(
     x: f64,
     numerator: TwoFloat,
     denominator: TwoFloat,
     product: TwoFloat,
     adjusted: f64,
 ) -> f64 {
-    let high = product - TwoFloat::new_mul(adjusted, denominator.hi());
-    let error =
-        high + TwoFloat::new_mul(x, numerator.lo()) - TwoFloat::new_mul(adjusted, denominator.lo());
+    let back = TwoFloat::new_mul_with_fma(adjusted, denominator.hi());
+    // `product.hi()` and `back.hi()` are nearly equal, so their difference is
+    // exact; keep the residual of `product.lo() - back.lo()` via `new_sub`.
+    let high = (product.hi() - back.hi()) + TwoFloat::new_sub(product.lo(), back.lo());
+    let error = high + TwoFloat::new_mul_with_fma(x, numerator.lo())
+        - TwoFloat::new_mul_with_fma(adjusted, denominator.lo());
     let (neighbor, distance) = if error < 0.0 {
         (f64::from_bits(adjusted.to_bits() - 1), -error)
     } else {
@@ -186,14 +276,9 @@ fn round_scaled_large(
 #[inline]
 fn fused_mul_usize<const LARGE: bool>(x: f64, count: usize) -> f64 {
     if LARGE {
-        fused_scale::<true>(x, count.into(), TwoFloat::ONE)
+        fused_scale(x, count.into(), TwoFloat::ONE)
     } else {
-        #[expect(
-            clippy::cast_possible_wrap,
-            reason = "callers pass counts at most 2^53, which fit non-negatively in i64"
-        )]
-        let factor = count as i64 as f64;
-        x * factor
+        x * usize_to_f64::<false>(count)
     }
 }
 
@@ -242,11 +327,32 @@ mod tests {
         );
     }
 
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn large_count_refines_tiny_values_in_lifted_branch() {
+        let n = (1_usize << (f64::MANTISSA_DIGITS + 2)) + 3;
+        let p = 3.420_447_334_415_313_4e-290_f64;
+        let expected = 1.232_346_027_257_057e-273_f64.to_bits();
+
+        let mut single = [p];
+        bonferroni(&mut single, Some(n)).unwrap();
+        assert_eq!(single[0].to_bits(), expected);
+
+        let mut values = [[p]; 5];
+        for (adjust, value) in [holm, hochberg, hommel, benjamini_hochberg, two_stage_bh]
+            .into_iter()
+            .zip(&mut values)
+        {
+            adjust(value.iter_mut(), Some(n)).unwrap();
+        }
+        assert_eq!(values.map(|value| value[0].to_bits()), [expected; 5]);
+    }
+
     #[test]
     fn fused_scale_rounds_half_ulp_midpoint_to_even() {
         // Exact `(0.9771689497716894_f64 * 219) / 214 == 1 - 2^-54` (midpoint),
         // which rounds to even at 1.0; multiplying by `1.0 / 214.0` drifts down 1 ULP.
-        let got = fused_scale::<false>(0.977_168_949_771_689_4, 219.0.into(), 214.0.into());
+        let got = fused_scale(0.977_168_949_771_689_4, 219.0.into(), 214.0.into());
         assert_eq!(got.to_bits(), 1.0_f64.to_bits());
     }
 
@@ -255,7 +361,7 @@ mod tests {
         let p = 0.671_271_767_593_803_5_f64;
         let factor = 0.889_503_191_048_999_1;
         assert_eq!(
-            fused_scale::<false>(p, factor.into(), 1.0.into()).to_bits(),
+            fused_scale(p, factor.into(), 1.0.into()).to_bits(),
             (p * factor).to_bits()
         );
     }
@@ -264,7 +370,7 @@ mod tests {
     fn fused_scale_keeps_the_correction_near_min_positive() {
         // In units of the smallest subnormal, (2^52 + 2) * 5 / 3 is an integer.
         let bits = f64::MIN_POSITIVE.to_bits() + 2;
-        let got = fused_scale::<false>(f64::from_bits(bits), 5.0.into(), 3.0.into());
+        let got = fused_scale(f64::from_bits(bits), 5.0.into(), 3.0.into());
         assert_eq!(got.to_bits(), bits * 5 / 3);
     }
 
@@ -274,7 +380,7 @@ mod tests {
         let tiny = f64::EPSILON / 16.0;
         let scaled_bits = |midpoint, correction| {
             let numerator = TwoFloat::new_add(midpoint, correction);
-            fused_scale::<false>(unit, numerator, 1.0.into()).to_bits()
+            fused_scale(unit, numerator, 1.0.into()).to_bits()
         };
 
         // In units of the smallest subnormal, 2.5 rounds to the even value 2.

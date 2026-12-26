@@ -6,7 +6,7 @@ use crate::{Error, Float};
 use super::hochberg::hochberg_impl;
 use super::{
     clamp_one, fused_mul_usize, fused_scale, is_large_usize, max_non_nan, min_non_nan, upper_bound,
-    usize_to_two_float,
+    usize_to_f64, usize_to_two_float,
 };
 
 pub(crate) fn hommel<'a, T, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
@@ -85,10 +85,10 @@ fn hommel_with_radius<T: Float, const LARGE: bool>(slots: &mut [&mut T], n: usiz
             for x in lo.max(m + 1)..=hi {
                 let p: f64 = (*slots[x - 1]).into();
                 let denom = x - m;
-                if p * j as f64 <= bound * denom as f64 {
+                if p * usize_to_f64::<LARGE>(j) <= bound * usize_to_f64::<LARGE>(denom) {
                     let num = usize_to_two_float::<LARGE>(j);
                     let den = usize_to_two_float::<LARGE>(denom);
-                    best = min_non_nan(best, fused_scale::<LARGE>(p, num, den));
+                    best = min_non_nan(best, fused_scale(p, num, den));
                     bound = upper_bound(best);
                 }
             }
@@ -199,7 +199,7 @@ mod tests {
             let start = n - j;
             let mut best = sorted[n - 1].1; // r = j
             for r in 1..j {
-                best = best.min(fused_scale::<false>(
+                best = best.min(fused_scale(
                     sorted[start + r - 1].1,
                     jf.into(),
                     (r as f64).into(),

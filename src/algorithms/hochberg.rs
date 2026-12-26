@@ -1,16 +1,21 @@
 use crate::utils::apply_sorted_iter;
 use crate::{Error, Float};
 
-use super::{fused_mul_usize, is_large_usize, min_non_nan};
+use super::{fused_mul_usize, is_large_usize};
 
 pub(crate) fn hochberg<'a, T, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
 where
     T: Float + 'a,
     I: Iterator<Item = &'a mut T>,
 {
+    #[cold]
+    fn hochberg_large_impl_cold<T: Float>(slots: &mut [&mut T], n: usize) {
+        hochberg_impl::<T, true>(slots, n);
+    }
+
     apply_sorted_iter(iter, explicit_n, |slots, n| {
         if is_large_usize(n) {
-            hochberg_impl::<T, true>(slots, n);
+            hochberg_large_impl_cold(slots, n);
         } else {
             hochberg_impl::<T, false>(slots, n);
         }
@@ -26,7 +31,10 @@ pub(super) fn hochberg_impl<T: Float, const LARGE: bool>(slots: &mut [&mut T], n
     for (step, slot) in slots.iter_mut().rev().enumerate() {
         if running_min > 0.0_f64 {
             let p: f64 = (**slot).into();
-            running_min = min_non_nan(running_min, fused_mul_usize::<LARGE>(p, base + step));
+            let scaled = fused_mul_usize::<LARGE>(p, base + step);
+            if scaled < running_min {
+                running_min = scaled;
+            }
         }
         **slot = T::from_f64(running_min);
     }

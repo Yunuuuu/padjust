@@ -1,6 +1,8 @@
 use core::cmp::Ordering;
 use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 
+use crate::fma::fma;
+
 /// Double-double floating-point number represented as `hi + lo`, where `lo`
 /// carries a correction to `hi` for subsequent arithmetic.
 ///
@@ -50,26 +52,44 @@ impl TwoFloat {
         Self::new_add(x, -y)
     }
 
-    /// Returns `x * y` and an estimate of the part lost to rounding.
+    /// Exact product `x * y` as `hi + lo` via Veltkamp splitting and Dekker's
+    /// multiplication (`TwoProduct`), usable in `const` contexts without
+    /// hardware FMA.
     ///
-    /// This variant of Dekker's method uses `MASK` to split `x` and `y` into
-    /// high and low parts without requiring
-    /// [fused multiply-add (FMA)](https://doc.rust-lang.org/std/primitive.f64.html#method.mul_add),
-    /// where `x.mul_add(y, -product)` rounds `x * y - product` only once.
+    /// Exact for finite inputs where `|x|`, `|y| <= f64::MAX / (2^27 + 1)` and
+    /// `|x * y|` does not underflow.
     ///
-    /// See [Ogita, Rump & Oishi (2005), Algorithms 3.3 and 3.5](https://doi.org/10.1137/030601818).
+    /// See [Ogita, Rump & Oishi (2005), Algorithms 3.2 and 3.3](https://doi.org/10.1137/030601818).
     #[inline]
     pub(crate) const fn new_mul(x: f64, y: f64) -> Self {
-        const MASK: u64 = u64::MAX << f64::MANTISSA_DIGITS.div_ceil(2);
-        let x_hi = f64::from_bits(x.to_bits() & MASK);
-        let y_hi = f64::from_bits(y.to_bits() & MASK);
+        const SPLIT: f64 = ((1_u64 << f64::MANTISSA_DIGITS.div_ceil(2)) + 1) as f64;
+        let cx = SPLIT * x;
+        let x_hi = cx - (cx - x);
         let x_lo = x - x_hi;
+        let cy = SPLIT * y;
+        let y_hi = cy - (cy - y);
         let y_lo = y - y_hi;
         let product = x * y;
         let error = ((x_hi * y_hi - product) + x_lo * y_hi + x_hi * y_lo) + x_lo * y_lo;
         Self {
             hi: product,
             lo: error,
+        }
+    }
+
+    /// Returns the exact product `x * y` as `hi + lo`, using compile-time
+    /// hardware FMA when enabled by the target and falling back to
+    /// [`Self::new_mul`] (Veltkamp/Dekker) otherwise.
+    #[inline]
+    pub(crate) fn new_mul_with_fma(x: f64, y: f64) -> Self {
+        let product = x * y;
+        if let Some(error) = fma(x, y, -product) {
+            Self {
+                hi: product,
+                lo: error,
+            }
+        } else {
+            Self::new_mul(x, y)
         }
     }
 
@@ -81,6 +101,23 @@ impl TwoFloat {
         }
         let product = Self::new_mul(q, y);
         let remainder = (x - product.hi) - product.lo;
+        Self::new_add(q, remainder / y)
+    }
+
+    /// Returns `x / y` as `hi + lo`, using compile-time hardware FMA for the
+    /// exact residual `x - q * y` when enabled by the target and falling back
+    /// to [`Self::new_div`] otherwise.
+    #[allow(dead_code)]
+    #[inline]
+    pub(crate) fn new_div_with_fma(x: f64, y: f64) -> Self {
+        let q = x / y;
+        if q.abs() < f64::MIN_POSITIVE || !q.is_finite() {
+            return Self { hi: q, lo: 0.0 };
+        }
+        let remainder = fma(-q, y, x).unwrap_or_else(|| {
+            let product = Self::new_mul(q, y);
+            (x - product.hi) - product.lo
+        });
         Self::new_add(q, remainder / y)
     }
 
@@ -558,7 +595,11 @@ impl Mul for TwoFloat {
 
     #[inline]
     fn mul(self, rhs: Self) -> Self {
-        Self::mul(self, rhs)
+        let product = Self::new_mul_with_fma(self.hi, rhs.hi);
+        let low = fma(self.hi, rhs.lo, product.lo)
+            .and_then(|acc| fma(self.lo, rhs.hi, acc))
+            .unwrap_or(product.lo + self.hi * rhs.lo + self.lo * rhs.hi);
+        Self::new_add(product.hi, low)
     }
 }
 
@@ -567,8 +608,9 @@ impl Mul<f64> for TwoFloat {
 
     #[inline]
     fn mul(self, rhs: f64) -> Self {
-        let product = Self::new_mul(self.hi, rhs);
-        Self::new_add(product.hi, product.lo + self.lo * rhs)
+        let product = Self::new_mul_with_fma(self.hi, rhs);
+        let low = fma(self.lo, rhs, product.lo).unwrap_or(product.lo + self.lo * rhs);
+        Self::new_add(product.hi, low)
     }
 }
 
@@ -604,7 +646,17 @@ impl Div for TwoFloat {
 
     #[inline]
     fn div(self, rhs: Self) -> Self {
-        Self::div(self, rhs)
+        let q = self.hi / rhs.hi;
+        if q.abs() < f64::MIN_POSITIVE || !q.is_finite() {
+            return Self::new(q, 0.0);
+        }
+        let remainder = fma(-q, rhs.hi, self.hi)
+            .and_then(|high_rem| fma(-q, rhs.lo, high_rem + self.lo))
+            .unwrap_or_else(|| {
+                let product = Self::new_mul(q, rhs.hi);
+                (self.hi - product.hi) - product.lo + self.lo - q * rhs.lo
+            });
+        Self::new_add(q, remainder / rhs.hi)
     }
 }
 
@@ -617,9 +669,11 @@ impl Div<f64> for TwoFloat {
         if q.abs() < f64::MIN_POSITIVE || !q.is_finite() {
             return Self::from(q);
         }
-        let product = Self::new_mul(q, rhs);
-        let remainder = (self.hi - product.hi) - product.lo + self.lo;
-        Self::new_add(q, remainder / rhs)
+        let high_rem = fma(-q, rhs, self.hi).unwrap_or_else(|| {
+            let product = Self::new_mul(q, rhs);
+            (self.hi - product.hi) - product.lo
+        });
+        Self::new_add(q, (high_rem + self.lo) / rhs)
     }
 }
 
@@ -738,16 +792,31 @@ mod tests {
         assert_eq!(sum / 2.0, TwoFloat::new(0.5, 5e-21));
         assert_eq!(1.0 / sum, TwoFloat::new(1.0, -1e-20));
 
-        let prod = TwoFloat::new_mul(0.3, 10.0);
+        let prod = TwoFloat::new_mul_with_fma(0.3, 10.0);
+        assert_eq!(prod, TwoFloat::new_mul(0.3, 10.0));
         assert!(prod < 3.0);
         assert!(3.0 > prod);
         assert_eq!(TwoFloat::from(3.0), 3.0);
         assert!(PartialEq::eq(&3.0, &TwoFloat::from(3.0)));
 
+        // Truncating bit-mask splits leave 27-bit low halves whose product needs
+        // 54 bits and rounds; Veltkamp's split keeps `|lo| <= 2^26` so `lo * lo` is exact.
+        let low_heavy = f64::from_bits(1.0_f64.to_bits() | ((1_u64 << 27) - 1));
+        let sq = TwoFloat::new_mul(low_heavy, low_heavy);
+        assert_eq!(sq, TwoFloat::new_mul_with_fma(low_heavy, low_heavy));
+        // `(1 + (2^27 - 1) * 2^-52)^2 = 1 + (2^28 - 2) * 2^-52 + (2^27 - 1)^2 * 2^-104`.
+        // The high f64 holds `1 + (2^28 - 2) * 2^-52 + 2^2 * 2^-52`; exact `lo` ends in `+1 * 2^-104`.
+        assert_eq!(
+            sq.lo().to_bits(),
+            (-2.0_f64.powi(-76) + 2.0_f64.powi(-104)).to_bits()
+        );
+
         let third = TwoFloat::new_div(1.0, 3.0);
+        assert_eq!(third, TwoFloat::new_div_with_fma(1.0, 3.0));
         assert_eq!((third * 3.0).hi().to_bits(), 1.0_f64.to_bits());
 
         let neg_third = TwoFloat::new_div(-1.0, 3.0);
+        assert_eq!(neg_third, TwoFloat::new_div_with_fma(-1.0, 3.0));
         assert_eq!((neg_third * 3.0).hi().to_bits(), (-1.0_f64).to_bits());
 
         let mut acc = TwoFloat::default();

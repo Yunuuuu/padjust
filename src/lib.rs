@@ -73,6 +73,7 @@ use core::str::FromStr;
 mod algorithms;
 mod error;
 mod float;
+mod fma;
 mod two_float;
 mod utils;
 

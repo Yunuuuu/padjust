@@ -1,3 +1,4 @@
+use crate::fma::fma;
 use crate::two_float::TwoFloat;
 use crate::utils::{apply_unsorted_iter, apply_unsorted_slice};
 use crate::{Error, Float};
@@ -69,10 +70,12 @@ pub(super) fn sidak_scale(p: f64, exp: usize) -> f64 {
         // Doubling the exponent gives 2 * adjusted - adjusted².
         // Keep the subtraction error and the first-order correction from lo.
         let twice = 2.0 * adjusted.hi();
-        let square = TwoFloat::new_mul(adjusted.hi(), adjusted.hi());
+        let square = TwoFloat::new_mul_with_fma(adjusted.hi(), adjusted.hi());
         let difference = twice - square.hi();
         let residual = ((twice - difference) - square.hi()) - square.lo();
-        adjusted = TwoFloat::new_add(difference, residual + (2.0 - twice) * adjusted.lo());
+        let low = fma(2.0 - twice, adjusted.lo(), residual)
+            .unwrap_or(residual + (2.0 - twice) * adjusted.lo());
+        adjusted = TwoFloat::new_add(difference, low);
 
         if exp & (1 << bit) != 0 {
             adjusted += p * (1.0 - adjusted);

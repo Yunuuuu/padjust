@@ -1,8 +1,11 @@
+use crate::fma::fma;
 use crate::two_float::TwoFloat;
 use crate::utils::apply_sorted_iter;
 use crate::{Error, Float};
 
-use super::benjamini_hochberg::benjamini_hochberg_scale;
+use super::benjamini_hochberg::{benjamini_hochberg_ratio, benjamini_hochberg_scale};
+
+const DIRECT_SUM_LIMIT: usize = 64;
 
 pub(crate) fn benjamini_yekutieli<'a, T, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
 where
@@ -13,27 +16,76 @@ where
 }
 
 fn benjamini_yekutieli_impl<T: Float>(slots: &mut [&mut T], n: usize) {
-    // Keep the correction to the harmonic number through multiplication by n.
-    // Rounding it first can change the final adjusted p-value by one step.
-    benjamini_hochberg_scale(slots, harmonic_number(n) * n, 1.0);
+    if n <= DIRECT_SUM_LIMIT {
+        // For n <= 64, the reduced numerator (<= 90 bits) and denominator
+        // (<= 82 bits) of `n * H_n` are exact in `TwoFloat`, avoiding
+        // cumulative harmonic-sum rounding error on small-n midpoints.
+        let (scale, denom_scale) = small_scale_ratio(n);
+        benjamini_hochberg_ratio::<T, false>(slots, scale, denom_scale, 1.0);
+    } else {
+        // Keep the correction to the harmonic number through multiplication by n.
+        // Rounding it first can change the final adjusted p-value by one step.
+        benjamini_hochberg_scale(slots, harmonic_asymptotic(n) * n, 1.0);
+    }
+}
+
+/// Returns the exact reduced rational `(num, den)` for `n * H_n` (`n <= 64`)
+/// as a pair of `TwoFloat`s.
+fn small_scale_ratio(n: usize) -> (TwoFloat, TwoFloat) {
+    const fn gcd(mut a: u128, mut b: u128) -> u128 {
+        while b != 0 {
+            let r = a % b;
+            a = b;
+            b = r;
+        }
+        a
+    }
+
+    const fn u128_to_two_float(value: u128) -> TwoFloat {
+        const LOW_BITS: u32 = f64::MANTISSA_DIGITS - 1;
+        const LOW_MASK: u128 = (1_u128 << LOW_BITS) - 1;
+        const SCALE: f64 = (1_u64 << LOW_BITS) as f64;
+        let hi = ((value >> LOW_BITS) as f64) * SCALE;
+        let lo = (value & LOW_MASK) as f64;
+        TwoFloat::new_add(hi, lo)
+    }
+
+    // Build exact reduced `k * H_k` ratios at compile time (intermediate values
+    // stay under 2^93, well within u128, and reduced terms fit in 90 / 82 bits).
+    static SMALL_SCALE: [(TwoFloat, TwoFloat); DIRECT_SUM_LIMIT + 1] = {
+        let mut ratios = [(TwoFloat::ZERO, TwoFloat::ONE); DIRECT_SUM_LIMIT + 1];
+        let mut num = 0_u128;
+        let mut den = 1_u128;
+        let mut k = 1_usize;
+        while k <= DIRECT_SUM_LIMIT {
+            let ku = k as u128;
+            let g = gcd(den, ku);
+            let step = ku / g;
+            let next_num = num * step + den / g;
+            let next_den = den * step;
+            let g2 = gcd(next_num, next_den);
+            num = next_num / g2;
+            den = next_den / g2;
+
+            let gk = gcd(ku, den);
+            ratios[k] = (
+                u128_to_two_float(num * (ku / gk)),
+                u128_to_two_float(den / gk),
+            );
+            k += 1;
+        }
+        ratios
+    };
+
+    SMALL_SCALE[n]
 }
 
 /// Returns the rounded sum `1 + 1/2 + ... + 1/n` and its correction.
+#[cfg(test)]
 fn harmonic_number(n: usize) -> TwoFloat {
-    const DIRECT_SUM_LIMIT: usize = 64;
-    // Build the short sums at compile time so small inputs pay for one lookup.
-    static SMALL: [TwoFloat; DIRECT_SUM_LIMIT + 1] = {
-        let mut sums = [TwoFloat::ZERO; DIRECT_SUM_LIMIT + 1];
-        let mut k = 1;
-        while k <= DIRECT_SUM_LIMIT {
-            sums[k] = sums[k - 1].add(TwoFloat::new_div(1.0, k as f64));
-            k += 1;
-        }
-        sums
-    };
-
     if n <= DIRECT_SUM_LIMIT {
-        SMALL[n]
+        let (num, den) = small_scale_ratio(n);
+        num / (den * n)
     } else {
         harmonic_asymptotic(n)
     }
@@ -55,9 +107,13 @@ fn harmonic_asymptotic(n: usize) -> TwoFloat {
     let inv2_hi = inv2.hi();
     let first = 0.5 * inv;
     let second = inv2 / -12.0;
-    let rest = inv2_hi
-        * inv2_hi
-        * (1.0 / 120.0 - inv2_hi * (1.0 / 252.0 - inv2_hi * (1.0 / 240.0 - inv2_hi / 132.0)));
+    let poly = fma(-inv2_hi, 1.0 / 132.0, 1.0 / 240.0)
+        .and_then(|t| fma(-inv2_hi, t, 1.0 / 252.0))
+        .and_then(|t| fma(-inv2_hi, t, 1.0 / 120.0))
+        .unwrap_or(
+            1.0 / 120.0 - inv2_hi * (1.0 / 252.0 - inv2_hi * (1.0 / 240.0 - inv2_hi / 132.0)),
+        );
+    let rest = inv2_hi * inv2_hi * poly;
     x.ln() + GAMMA + (first + second + rest)
 }
 
@@ -86,6 +142,23 @@ mod tests {
         benjamini_yekutieli(p.iter_mut(), None).expect("valid p-values");
         assert_eq!(p[0].to_bits(), expected.to_bits());
         assert!(p[0] > 0.05);
+
+        // `0.13 * 5.5` lies on a midpoint that rounds up to `0.7150000000000001`.
+        let mut exact_three = [0.13_f64, 1.0, 1.0];
+        benjamini_yekutieli(exact_three.iter_mut(), None).expect("valid p-values");
+        assert_eq!(
+            exact_three[0].to_bits(),
+            0.715_000_000_000_000_1_f64.to_bits()
+        );
+
+        // For `n = 6`, `6 * H_6 = 147 / 10` hits an exact half-ULP tie that must
+        // round to even rather than drifting down from summed reciprocals.
+        let mut exact_six = [1.447_980_186_938_660_5e-2_f64, 1.0, 1.0, 1.0, 1.0, 1.0];
+        benjamini_yekutieli(exact_six.iter_mut(), None).expect("valid p-values");
+        assert_eq!(
+            exact_six[0].to_bits(),
+            0.212_853_087_479_983_1_f64.to_bits()
+        );
     }
 
     #[test]
@@ -206,6 +279,15 @@ mod tests {
         let mut p = [1.487_675_593_060_804_9e-19_f64];
         benjamini_yekutieli(p.iter_mut(), Some(n)).expect("valid p-value");
         assert_eq!(p[0].to_bits(), 0.05_f64.to_bits() + 1);
+
+        // Even when `n == 2^53` fits in `f64`, `H_n * n > 2^53` still needs large-scale rounding.
+        let exact_limit = 1_usize << f64::MANTISSA_DIGITS;
+        let mut boundary = [1.812_570_777_704_738e-19_f64];
+        benjamini_yekutieli(boundary.iter_mut(), Some(exact_limit)).expect("valid p-value");
+        assert_eq!(
+            boundary[0].to_bits(),
+            0.060_919_557_535_237_305_f64.to_bits()
+        );
     }
 
     #[test]
