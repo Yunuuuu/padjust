@@ -8,10 +8,18 @@ use super::{apply_unsorted_iter, apply_unsorted_slice};
 const SATURATE: f64 = 37.5;
 
 pub(crate) fn sidak<T: Float>(p: &mut [T], explicit_n: Option<usize>) -> Result<(), Error> {
-    apply_unsorted_slice(p, explicit_n, |p, n, _| {
+    apply_unsorted_slice(p, explicit_n, |p, n, n_non_nan| {
         let saturate_p = saturate_threshold(n);
-        for x in p {
-            sidak_scale_element(x, n, saturate_p);
+        if n_non_nan == p.len() {
+            for x in p.iter_mut() {
+                sidak_scale_element(x, n, saturate_p);
+            }
+        } else {
+            for x in p.iter_mut() {
+                if !x.is_nan() {
+                    sidak_scale_element(x, n, saturate_p);
+                }
+            }
         }
     })
 }

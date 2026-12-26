@@ -33,10 +33,10 @@ fn apply_unsorted_slice<T: Float>(
     explicit_n: Option<usize>,
     f: impl FnOnce(&mut [T], usize, usize),
 ) -> Result<(), Error> {
-    let non_nan_len = validate_slice(p)?;
-    let n = resolve_n(explicit_n, non_nan_len)?;
-    if non_nan_len > 0 {
-        f(p, n, non_nan_len);
+    let n_non_nan = validate_slice(p)?;
+    let n = resolve_n(explicit_n, n_non_nan)?;
+    if n_non_nan > 0 {
+        f(p, n, n_non_nan);
     }
     Ok(())
 }

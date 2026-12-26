@@ -3,15 +3,15 @@ use crate::{Error, Float};
 use super::{apply_unsorted_iter, apply_unsorted_slice, clamp_one};
 
 pub(crate) fn bonferroni<T: Float>(p: &mut [T], explicit_n: Option<usize>) -> Result<(), Error> {
-    apply_unsorted_slice(p, explicit_n, |p, n, non_nan_len| {
-        if non_nan_len == p.len() {
+    apply_unsorted_slice(p, explicit_n, |p, n, n_non_nan| {
+        if n_non_nan == p.len() {
             for x in p.iter_mut() {
-                bonferroni_scale(x, n);
+                bonferroni_scale_element(x, n);
             }
         } else {
             for x in p.iter_mut() {
                 if !x.is_nan() {
-                    bonferroni_scale(x, n);
+                    bonferroni_scale_element(x, n);
                 }
             }
         }
@@ -25,12 +25,12 @@ where
 {
     apply_unsorted_iter(iter, explicit_n, |slots, n| {
         for slot in slots {
-            bonferroni_scale(*slot, n);
+            bonferroni_scale_element(*slot, n);
         }
     })
 }
 
-fn bonferroni_scale<T: Float>(p: &mut T, n: usize) {
+fn bonferroni_scale_element<T: Float>(p: &mut T, n: usize) {
     let value: f64 = (*p).into();
     *p = T::from_f64(clamp_one(value * n as f64));
 }
