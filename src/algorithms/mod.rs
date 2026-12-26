@@ -316,37 +316,6 @@ fn scale_p(p: f64, numerator: TwoFloat, denominator: TwoFloat) -> f64 {
     round_scaled_subnormal(lifted)
 }
 
-/// Evaluates `1 - (1 - p)^exp` for `p` in `[0.0, 1.0]` and integer `exp >= 1`.
-///
-/// Uses double-double binary exponentiation on `s_m = 1 - (1 - p)^m` via
-/// `s_{2m} = s_m * (2 - s_m)` and `s_{m+1} = s_m + p * (1 - s_m)`, avoiding
-/// cancellation near `p = 0` and avoiding `ln_1p`/`exp_m1` double rounding.
-#[inline]
-fn sidak_scale(p: f64, exp: usize) -> f64 {
-    // Since `(1 - p)^exp <= e^(-p * exp)` and `e^(-37.5) < 2^-54 = 0.5 * ulp(1.0-)`,
-    // any input with `p * exp > 37.5` rounds to `1.0` in `f64`.
-    const SATURATE: f64 = 37.5;
-
-    if p == 0.0 || exp <= 1 {
-        return p;
-    }
-    if p >= 1.0 || p * (exp as f64) > SATURATE {
-        return 1.0;
-    }
-
-    let mut bit = 1_usize << (usize::BITS - 2 - exp.leading_zeros());
-    let base = TwoFloat::from(p);
-    let mut s = base;
-    while bit > 0 {
-        s *= 2.0 - s;
-        if (exp & bit) != 0 {
-            s += base * (1.0 - s);
-        }
-        bit >>= 1;
-    }
-    s.hi()
-}
-
 #[cfg(test)]
 mod tests {
     use alloc::vec;
