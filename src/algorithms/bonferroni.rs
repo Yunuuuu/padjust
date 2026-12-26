@@ -30,6 +30,7 @@ where
     })
 }
 
+#[inline]
 fn bonferroni_scale_element<T: Float>(p: &mut T, n: usize) {
     let value: f64 = (*p).into();
     *p = T::from_f64(clamp_one(value * n as f64));

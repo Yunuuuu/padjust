@@ -28,6 +28,7 @@ use alloc::vec::Vec;
 use crate::two_float::TwoFloat;
 use crate::{Error, Float};
 
+#[inline]
 fn apply_unsorted_slice<T: Float>(
     p: &mut [T],
     explicit_n: Option<usize>,
@@ -41,6 +42,7 @@ fn apply_unsorted_slice<T: Float>(
     Ok(())
 }
 
+#[inline]
 fn apply_unsorted_iter<'a, T, I>(
     iter: I,
     explicit_n: Option<usize>,
@@ -58,6 +60,7 @@ where
     Ok(())
 }
 
+#[inline]
 fn apply_sorted_iter<'a, T, I>(
     iter: I,
     explicit_n: Option<usize>,
@@ -82,6 +85,7 @@ fn sort_slots<T: Float>(slots: &mut [&mut T]) {
     slots.sort_unstable_by_key(|s| (**s).abs().to_bits());
 }
 
+#[inline]
 fn resolve_n(explicit_n: Option<usize>, non_nan_len: usize) -> Result<usize, Error> {
     match explicit_n {
         Some(n) if n < non_nan_len => Err(Error::InvalidCount {
