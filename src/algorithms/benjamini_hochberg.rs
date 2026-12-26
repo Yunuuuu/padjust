@@ -17,11 +17,13 @@ pub(super) fn benjamini_hochberg_impl<T: Float>(slots: &mut [&mut T], n: usize) 
     let mut bound = upper_bound(running_min);
     // Benjamini & Hochberg (1995): reverse cumulative min of `(p * nf) / rank`, capped at `1.0`.
     for (step, slot) in slots.iter_mut().rev().enumerate() {
-        let rank = (lp - step) as f64;
-        let p: f64 = (**slot).into();
-        if p * nf <= bound * rank {
-            running_min = min_non_nan(running_min, scale_p(p, nf.into(), rank.into()));
-            bound = upper_bound(running_min);
+        if running_min > 0.0_f64 {
+            let rank = (lp - step) as f64;
+            let p: f64 = (**slot).into();
+            if p * nf <= bound * rank {
+                running_min = min_non_nan(running_min, scale_p(p, nf.into(), rank.into()));
+                bound = upper_bound(running_min);
+            }
         }
         **slot = T::from_f64(running_min);
     }

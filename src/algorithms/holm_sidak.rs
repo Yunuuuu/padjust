@@ -18,10 +18,9 @@ fn holm_sidak_impl<T: Float>(slots: &mut [&mut T], n: usize) {
     let mut running_max = 0.0_f64;
     for (step, slot) in slots.iter_mut().enumerate() {
         if running_max < 1.0 {
-            let exp = n - step;
             let p: f64 = (**slot).into();
-            let scaled = sidak_scale(p, exp);
-            running_max = max_non_nan(running_max, scaled);
+            let exp = n - step;
+            running_max = max_non_nan(running_max, sidak_scale(p, exp));
         }
         **slot = T::from_f64(running_max);
     }

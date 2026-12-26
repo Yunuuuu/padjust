@@ -14,10 +14,12 @@ fn holm_impl<T: Float>(slots: &mut [&mut T], n: usize) {
     // Holm (1979): step-down cumulative max of `factor * p` (`factor = n - step`), capped at `1.0`.
     let mut running_max = 0.0_f64;
     for (step, slot) in slots.iter_mut().enumerate() {
-        let factor = (n - step) as f64;
-        let p: f64 = (**slot).into();
-        running_max = max_non_nan(running_max, factor * p);
-        **slot = T::from_f64(clamp_one(running_max));
+        if running_max < 1.0 {
+            let factor = (n - step) as f64;
+            let p: f64 = (**slot).into();
+            running_max = max_non_nan(running_max, clamp_one(factor * p));
+        }
+        **slot = T::from_f64(running_max);
     }
 }
 

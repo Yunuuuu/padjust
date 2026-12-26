@@ -22,11 +22,13 @@ fn benjamini_yekutieli_impl<T: Float>(slots: &mut [&mut T], n: usize) {
     // Benjamini & Yekutieli (2001): reverse cumulative min of `(p * scale) / rank`,
     // capped at `1.0`, where `scale = harmonic_number(n) * n`.
     for (step, slot) in slots.iter_mut().rev().enumerate() {
-        let rank = (lp - step) as f64;
-        let p: f64 = (**slot).into();
-        if p * scale.hi() <= bound * rank {
-            running_min = min_non_nan(running_min, scale_p(p, scale, rank.into()));
-            bound = upper_bound(running_min);
+        if running_min > 0.0_f64 {
+            let rank = (lp - step) as f64;
+            let p: f64 = (**slot).into();
+            if p * scale.hi() <= bound * rank {
+                running_min = min_non_nan(running_min, scale_p(p, scale, rank.into()));
+                bound = upper_bound(running_min);
+            }
         }
         **slot = T::from_f64(running_min);
     }

@@ -17,9 +17,11 @@ pub(super) fn hochberg_impl<T: Float>(slots: &mut [&mut T], n: usize) {
     // Hochberg (1988): step-up reverse cumulative min of `factor * p` (capped at `1.0`),
     // where `factor = (n - lp + 1) + step` grows toward `n` as rank decreases.
     for (step, slot) in slots.iter_mut().rev().enumerate() {
-        let factor = (base + step) as f64;
-        let p: f64 = (**slot).into();
-        running_min = min_non_nan(running_min, factor * p);
+        if running_min > 0.0_f64 {
+            let p: f64 = (**slot).into();
+            let factor = (base + step) as f64;
+            running_min = min_non_nan(running_min, factor * p);
+        }
         **slot = T::from_f64(running_min);
     }
 }
