@@ -51,6 +51,10 @@ pub(super) fn benjamini_hochberg_ratio<T: Float, const UNIT_DENOM: bool>(
         );
     }
 
+    if slots.last().is_none_or(|s| **s == T::ZERO) {
+        return;
+    }
+
     if is_large_usize(slots.len()) {
         benjamini_hochberg_ratio_large_cold::<T, UNIT_DENOM>(
             slots,

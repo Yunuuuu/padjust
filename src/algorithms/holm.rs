@@ -18,6 +18,9 @@ where
 }
 
 fn holm_impl<T: Float, const LARGE: bool>(slots: &mut [&mut T], n: usize) {
+    if slots.last().is_none_or(|s| **s == T::ZERO) {
+        return;
+    }
     // Holm (1979): step-down cumulative max of `factor * p` (`factor = n - step`), capped at `1.0`.
     let mut running_max = 0.0_f64;
     for (step, slot) in slots.iter_mut().enumerate() {

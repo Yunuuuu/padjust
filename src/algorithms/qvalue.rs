@@ -19,7 +19,9 @@ where
 }
 
 fn qvalue_impl<T: Float>(slots: &mut [&mut T], n: usize, mode: Pi0) {
-    if n <= 1 && !matches!(mode.0, Pi0Kind::Fixed(_)) {
+    if slots.last().is_none_or(|s| **s == T::ZERO)
+        || (n <= 1 && !matches!(mode.0, Pi0Kind::Fixed(_)))
+    {
         return;
     }
     match estimate_scale(slots, n, mode) {
@@ -483,6 +485,12 @@ mod tests {
             mul_crit[1].to_bits(),
             0.050_000_000_000_000_01_f64.to_bits()
         );
+        // With `lambda = u = 2^-1074`, `w = 3` (`u, 1, 1 >= u`), so rank 2 is
+        // `3u / (2 * (1 - u)) = 1.5u + 1.5u^2`, which must stay at `2u`.
+        let u = f64::from_bits(1);
+        let mut sub = [0.0, u, 1.0, 1.0];
+        qvalue(sub.iter_mut(), None, Pi0::lambda(u).expect("valid")).expect("valid p-values");
+        assert_eq!(sub[1].to_bits(), 2);
     }
 
     #[test]

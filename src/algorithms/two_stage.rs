@@ -29,6 +29,10 @@ fn two_stage_impl<T: Float, const BKY: bool>(slots: &mut [&mut T], n: usize) {
         two_stage_scale::<T, BKY, true>(slots, n);
     }
 
+    if slots.last().is_none_or(|s| **s == T::ZERO) {
+        return;
+    }
+
     // Even if n fits exactly in f64, n - first_rank may not.
     if is_large_usize(n) {
         two_stage_scale_large_cold::<T, BKY>(slots, n);
@@ -347,11 +351,16 @@ mod tests {
         two_stage_bky(p.iter_mut(), None).expect("valid");
         assert_eq!(p[1].to_bits(), 0x0033_ffff_ffff_ffff);
 
-        // `2^-1074 / (2 - 2^-1074)` is strictly above `0.5 * 2^-1074`, so it must
-        // round up to `2^-1074` rather than tying down to zero.
+        // `2^-1074 / (2 - 2^-1074)` rounds up to `2^-1074`, and
+        // `3 * 2^-1074 / (2 - 3 * 2^-1074)` stays at `2 * 2^-1074` rather than
+        // rounding down to `2^-1074` when `s_lifted * denominator.lo()` underflows.
         let min_subnormal = f64::from_bits(1);
         let mut sub = [0.0, min_subnormal];
         two_stage_bky(sub.iter_mut(), None).expect("valid");
         assert_eq!(sub.map(f64::to_bits), [0, 1]);
+
+        let mut sub3 = [0.0, f64::from_bits(3)];
+        two_stage_bky(sub3.iter_mut(), None).expect("valid");
+        assert_eq!(sub3.map(f64::to_bits), [0, 2]);
     }
 }

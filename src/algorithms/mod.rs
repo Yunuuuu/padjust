@@ -194,46 +194,61 @@ fn fused_scale_tiny(x: f64, numerator: TwoFloat, denominator: TwoFloat) -> f64 {
         };
         return adjusted / SUBNORMAL_LIFT;
     }
-    round_scaled_subnormal(lifted, denominator)
+    round_scaled_subnormal(x_lifted, numerator, denominator, lifted)
 }
 
-/// Rounds `lifted / SUBNORMAL_LIFT` once to the nearest even `f64` for
-/// non-negative `lifted` whose unlifted value lies at or below `f64::MIN_POSITIVE`.
+/// Rounds `(x_lifted * numerator) / (denominator * SUBNORMAL_LIFT)` once to
+/// the nearest even `f64` when the unlifted value lies at or below
+/// `f64::MIN_POSITIVE`, using the division-free exact residual.
 #[cold]
-fn round_scaled_subnormal(lifted: TwoFloat, denominator: TwoFloat) -> f64 {
+fn round_scaled_subnormal(
+    x_lifted: f64,
+    numerator: TwoFloat,
+    denominator: TwoFloat,
+    lifted: TwoFloat,
+) -> f64 {
     const HALF_SUBNORMAL_ULP_LIFTED: f64 = f64::from_bits(1) * SUBNORMAL_LIFT * 0.5;
 
     if lifted.hi() < f64::MIN_POSITIVE {
         return 0.0;
     }
     let s = lifted.hi() / SUBNORMAL_LIFT;
-    let err = lifted - s * SUBNORMAL_LIFT;
+    let s_lifted = s * SUBNORMAL_LIFT;
     let bits = s.to_bits();
-    let is_odd = (bits & 1) != 0;
-    // If `-q * denominator.lo() / denominator.hi()` underflowed inside `TwoFloat::div`,
-    // keep its sign so exact half-ULP ties break in the true direction (e.g., BKY with
-    // `denominator = rank - p * count` rounds `2^-1074 / (2 - 2^-1074)` up to `2^-1074`).
-    let underflowed_low =
-        denominator.lo() != 0.0 && (lifted.hi() * denominator.lo()) / denominator.hi() == 0.0;
 
-    if err > HALF_SUBNORMAL_ULP_LIFTED
-        || (err == HALF_SUBNORMAL_ULP_LIFTED
-            && if underflowed_low {
+    let product = TwoFloat::new_mul_with_fma(x_lifted, numerator.hi());
+    let back = TwoFloat::new_mul_with_fma(s_lifted, denominator.hi());
+    let high =
+        TwoFloat::new_sub(product.hi(), back.hi()) + TwoFloat::new_sub(product.lo(), back.lo());
+    let s_den_lo = TwoFloat::new_mul_with_fma(s_lifted, denominator.lo());
+    let error = high + TwoFloat::new_mul_with_fma(x_lifted, numerator.lo()) - s_den_lo;
+
+    let (neighbor_bits, distance) = if error < 0.0 {
+        (bits.saturating_sub(1), -error)
+    } else {
+        (bits + 1, error)
+    };
+    let half = denominator * HALF_SUBNORMAL_ULP_LIFTED;
+    // When `denominator.lo() * HALF_SUBNORMAL_ULP_LIFTED` underflows to 0.0:
+    // - If `s_den_lo` also underflowed (or `s == 0`), the net omitted term in
+    //   `(s_lifted ± H) * denominator.lo()` has the sign of `denominator.lo()`,
+    //   so the tie breaks toward `neighbor` iff `(error < 0.0) == (denominator.lo() > 0.0)`.
+    // - If `s_den_lo` was nonzero (already included in `error`), only `half`
+    //   missed `denominator.lo() * H`, so `distance > true_half` iff `denominator.lo() < 0.0`.
+    let break_tie =
+        if denominator.lo() != 0.0 && denominator.lo() * HALF_SUBNORMAL_ULP_LIFTED == 0.0 {
+            // Without hardware FMA, Veltkamp splitting on an underflowing subnormal
+            // product can yield `hi = ±u, lo = ∓u` whose net sum is still zero.
+            if s_den_lo.hi() + s_den_lo.lo() == 0.0 {
+                (error < 0.0) == (denominator.lo() > 0.0)
+            } else {
                 denominator.lo() < 0.0
-            } else {
-                is_odd
-            })
-    {
-        f64::from_bits(bits + 1)
-    } else if err < -HALF_SUBNORMAL_ULP_LIFTED
-        || (err == -HALF_SUBNORMAL_ULP_LIFTED
-            && if underflowed_low {
-                denominator.lo() > 0.0
-            } else {
-                is_odd
-            })
-    {
-        f64::from_bits(bits - 1)
+            }
+        } else {
+            (bits & 1) != 0
+        };
+    if distance > half || (distance == half && break_tie) {
+        f64::from_bits(neighbor_bits)
     } else {
         s
     }
@@ -254,14 +269,25 @@ fn round_scaled_midpoint(
     // `product.hi()` and `back.hi()` are nearly equal, so their difference is
     // exact; keep the residual of `product.lo() - back.lo()` via `new_sub`.
     let high = (product.hi() - back.hi()) + TwoFloat::new_sub(product.lo(), back.lo());
-    let error = high + TwoFloat::new_mul_with_fma(x, numerator.lo())
-        - TwoFloat::new_mul_with_fma(adjusted, denominator.lo());
+    let denominator_correction = TwoFloat::new_mul_with_fma(adjusted, denominator.lo());
+    let error = high + TwoFloat::new_mul_with_fma(x, numerator.lo()) - denominator_correction;
     let (neighbor, distance) = if error < 0.0 {
         (f64::from_bits(adjusted.to_bits() - 1), -error)
     } else {
         (f64::from_bits(adjusted.to_bits() + 1), error)
     };
     let half = denominator * (0.5 * (neighbor - adjusted).abs());
+    if distance == half
+        && denominator.lo() != 0.0
+        && denominator_correction.hi() + denominator_correction.lo() == 0.0
+    {
+        // The missing correction makes the quotient larger for a smaller denominator.
+        return if denominator.lo() < 0.0 {
+            max_non_nan(adjusted, neighbor)
+        } else {
+            min_non_nan(adjusted, neighbor)
+        };
+    }
     if distance > half || (distance == half && adjusted.to_bits() & 1 != 0) {
         neighbor
     } else {
@@ -354,6 +380,24 @@ mod tests {
         // which rounds to even at 1.0; multiplying by `1.0 / 214.0` drifts down 1 ULP.
         let got = fused_scale(0.977_168_949_771_689_4, 219.0.into(), 214.0.into());
         assert_eq!(got.to_bits(), 1.0_f64.to_bits());
+    }
+
+    #[test]
+    fn fused_scale_keeps_the_sign_of_an_underflowed_denominator_correction() {
+        // Both products divided by 2 land exactly between adjacent f64 values.
+        let correction = f64::from_bits(2);
+        let above = fused_scale(0.02, 3.0.into(), TwoFloat::new_sub(2.0, correction));
+        let below = fused_scale(0.05, 3.0.into(), TwoFloat::new_add(2.0, correction));
+        assert_eq!(above.to_bits(), 0.03_f64.to_bits() + 1);
+        assert_eq!(below.to_bits(), 0.075_f64.to_bits());
+    }
+
+    #[test]
+    fn fused_scale_keeps_the_denominator_correction_after_lifting() {
+        // For the largest subnormal p, 3*p is a midpoint and 3*p/(1 - 3*p) lies just above it.
+        let p = f64::from_bits(f64::MIN_POSITIVE.to_bits() - 1);
+        let got = fused_scale(p, 3.0.into(), TwoFloat::new_sub(1.0, 3.0 * p));
+        assert_eq!(got.to_bits(), (3.0 * p).to_bits() + 1);
     }
 
     #[test]

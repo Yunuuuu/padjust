@@ -23,6 +23,9 @@ where
 }
 
 pub(super) fn hochberg_impl<T: Float, const LARGE: bool>(slots: &mut [&mut T], n: usize) {
+    if slots.last().is_none_or(|s| **s == T::ZERO) {
+        return;
+    }
     let lp = slots.len();
     let base = n - lp + 1;
     let mut running_min = 1.0_f64;

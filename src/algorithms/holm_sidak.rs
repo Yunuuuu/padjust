@@ -13,7 +13,7 @@ where
 }
 
 fn holm_sidak_impl<T: Float>(slots: &mut [&mut T], n: usize) {
-    if n <= 1 {
+    if n <= 1 || slots.last().is_none_or(|s| **s == T::ZERO) {
         return;
     }
     // Holm–Šidák: step-down cumulative max of `1 - (1 - p)^exp` (`exp = n - step`).

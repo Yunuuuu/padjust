@@ -33,7 +33,7 @@ fn hommel_impl<T: Float>(slots: &mut [&mut T], n: usize) {
     )]
     const RADIUS_STEP: u64 = ((1.0 / (4.0 * f64::EPSILON)) as u64).isqrt();
 
-    if n <= 1 {
+    if n <= 1 || slots.last().is_none_or(|s| **s == T::ZERO) {
         return;
     }
     if n == 2 {
@@ -80,12 +80,13 @@ fn hommel_with_radius<T: Float, const LARGE: bool>(slots: &mut [&mut T], n: usiz
             // candidate ranks `x`, with `p = slots[x - 1]` and `denom = x - m`.
             let m = lp - idx - 1;
             let j = n - m;
+            let j_f = usize_to_f64::<LARGE>(j);
             let mut best = p_max;
             let mut bound = upper_bound(best);
             for x in lo.max(m + 1)..=hi {
                 let p: f64 = (*slots[x - 1]).into();
                 let denom = x - m;
-                if p * usize_to_f64::<LARGE>(j) <= bound * usize_to_f64::<LARGE>(denom) {
+                if p * j_f <= bound * usize_to_f64::<LARGE>(denom) {
                     let num = usize_to_two_float::<LARGE>(j);
                     let den = usize_to_two_float::<LARGE>(denom);
                     best = min_non_nan(best, fused_scale(p, num, den));
@@ -119,8 +120,8 @@ fn hommel_with_radius<T: Float, const LARGE: bool>(slots: &mut [&mut T], n: usiz
             let len = hull.len();
             let (x_a, y_a) = hull[len - 1];
             let (x_b, y_b) = hull[len - 2];
-            let lhs = (y_a - y_new) * (x_b - x_a) as f64;
-            let rhs = (y_b - y_a) * (x_a - x_new) as f64;
+            let lhs = (y_a - y_new) * usize_to_f64::<LARGE>(x_b - x_a);
+            let rhs = (y_b - y_a) * usize_to_f64::<LARGE>(x_a - x_new);
             if lhs >= rhs {
                 hull.pop();
             } else {
@@ -133,8 +134,8 @@ fn hommel_with_radius<T: Float, const LARGE: bool>(slots: &mut [&mut T], n: usiz
         while hull.len() - head >= 2 {
             let (x_back, y_back) = hull[head];
             let (x_prev, y_prev) = hull[head + 1];
-            let lhs = y_back * (x_prev - m) as f64;
-            let rhs = y_prev * (x_back - m) as f64;
+            let lhs = y_back * usize_to_f64::<LARGE>(x_prev - m);
+            let rhs = y_prev * usize_to_f64::<LARGE>(x_back - m);
             if lhs >= rhs {
                 head += 1;
             } else {

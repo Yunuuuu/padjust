@@ -16,6 +16,9 @@ where
 }
 
 fn benjamini_yekutieli_impl<T: Float>(slots: &mut [&mut T], n: usize) {
+    if slots.last().is_none_or(|s| **s == T::ZERO) {
+        return;
+    }
     if n <= DIRECT_SUM_LIMIT {
         // For n <= 64, the reduced numerator (<= 90 bits) and denominator
         // (<= 82 bits) of `n * H_n` are exact in `TwoFloat`, avoiding
@@ -80,19 +83,8 @@ fn small_scale_ratio(n: usize) -> (TwoFloat, TwoFloat) {
     SMALL_SCALE[n]
 }
 
-/// Returns the rounded sum `1 + 1/2 + ... + 1/n` and its correction.
-#[cfg(test)]
-fn harmonic_number(n: usize) -> TwoFloat {
-    if n <= DIRECT_SUM_LIMIT {
-        let (num, den) = small_scale_ratio(n);
-        num / (den * n)
-    } else {
-        harmonic_asymptotic(n)
-    }
-}
-
 /// For large `n`, the Euler–Maclaurin expansion approximates the sum of
-/// reciprocals with `ln(n)`, Euler's constant and terms through `1/n^10`.
+/// reciprocals with `ln(n)`, Euler's constant and terms through `1/n^16`.
 /// See [NIST, Eq. 5.4.14](https://dlmf.nist.gov/5.4#E14) and
 /// [Eq. 5.11.2](https://dlmf.nist.gov/5.11#E2).
 fn harmonic_asymptotic(n: usize) -> TwoFloat {
@@ -100,21 +92,32 @@ fn harmonic_asymptotic(n: usize) -> TwoFloat {
     const GAMMA: TwoFloat = TwoFloat::new_add(0.577_215_664_901_532_9, -4.942_915_152_430_645e-18);
 
     let x = TwoFloat::from(n);
-    // Euler–Maclaurin starts with 1/(2n) - 1/(12n^2). Only the smaller
-    // terms, starting at 1/(120n^4), are evaluated in a single f64.
+    // Keep terms through 1/(252 n^6) in TwoFloat so even at n = 65 the
+    // asymptotic expansion reaches full ~106-bit precision (~1.5e-33 relative
+    // truncation error after the 1/n^16 tail).
     let inv = TwoFloat::ONE / x;
     let inv2 = inv * inv;
+    let inv4 = inv2 * inv2;
+    let inv6 = inv4 * inv2;
     let inv2_hi = inv2.hi();
     let first = 0.5 * inv;
     let second = inv2 / -12.0;
-    let poly = fma(-inv2_hi, 1.0 / 132.0, 1.0 / 240.0)
-        .and_then(|t| fma(-inv2_hi, t, 1.0 / 252.0))
-        .and_then(|t| fma(-inv2_hi, t, 1.0 / 120.0))
+    let third = inv4 / 120.0;
+    let fourth = inv6 / -252.0;
+    let tail = fma(-inv2_hi, 3617.0 / 8160.0, 1.0 / 12.0)
+        .and_then(|t| fma(-inv2_hi, t, 691.0 / 32_760.0))
+        .and_then(|t| fma(-inv2_hi, t, 1.0 / 132.0))
+        .and_then(|t| fma(-inv2_hi, t, 1.0 / 240.0))
         .unwrap_or(
-            1.0 / 120.0 - inv2_hi * (1.0 / 252.0 - inv2_hi * (1.0 / 240.0 - inv2_hi / 132.0)),
+            1.0 / 240.0
+                - inv2_hi
+                    * (1.0 / 132.0
+                        - inv2_hi
+                            * (691.0 / 32_760.0
+                                - inv2_hi * (1.0 / 12.0 - inv2_hi * (3617.0 / 8160.0)))),
         );
-    let rest = inv2_hi * inv2_hi * poly;
-    x.ln() + GAMMA + (first + second + rest)
+    let rest = inv4.hi() * inv4.hi() * tail;
+    x.ln() + GAMMA + (first + second + (third + fourth + rest))
 }
 
 #[cfg(test)]
@@ -123,7 +126,7 @@ mod tests {
 
     #[test]
     fn by_applies_harmonic_scaled_reverse_cummin() {
-        // `harmonic_number(4) = 25/12`.
+        // `H_4 = 25/12`.
         // Reverse: (25/12)*1*0.6 = 1.25 -> 1.0; (25/12)*(4/3)*0.09 = 0.25;
         // (25/12)*2*0.09 = 0.375 -> pulled to 0.25; (25/12)*4*0.015 = 0.125.
         let mut p = [0.015_f64, 0.09, 0.09, 0.6];
@@ -178,28 +181,40 @@ mod tests {
         for (g, w) in large.iter().zip(want_large) {
             assert_eq!(g.to_bits(), w.to_bits());
         }
+
+        // At n = 65 (first asymptotic value), rank 3 sits ~4.36e-15 ULP above
+        // the rounding midpoint; keeping Euler–Maclaurin accurate to ~106 bits
+        // resolves the rounding direction.
+        let mut at_65 = [0.0_f64, 0.0, 0.000_540_162_261_732_489_6];
+        benjamini_yekutieli(at_65.iter_mut(), Some(65)).expect("valid p-values");
+        assert_eq!(at_65[2].to_bits(), 0.055_700_255_619_665_164_f64.to_bits());
     }
 
     #[test]
-    fn harmonic_number_matches_small_and_cutoff_values() {
-        // Direct-sum branch (n <= 64) and the first asymptotic point (n = 65).
+    fn small_scale_and_asymptotic_match_expected_harmonic_values() {
+        // Exact rational table (n <= 64): `num / (den * n)` equals `H_n`.
         for (n, expected) in [
             (1, 1.0_f64),
             (2, 1.5),
             (4, 2.083_333_333_333_333_5), // 25 / 12
-            (64, 4.743_890_903_705_769),  // last direct-sum n
-            (65, 4.759_275_519_090_385),  // first asymptotic n
+            (64, 4.743_890_903_705_769),  // last exact-ratio n
         ] {
+            let (num, den) = small_scale_ratio(n);
             assert_eq!(
-                harmonic_number(n).hi().to_bits(),
+                (num / (den * n)).hi().to_bits(),
                 expected.to_bits(),
                 "n={n}"
             );
         }
+        // First asymptotic point (n = 65).
+        assert_eq!(
+            harmonic_asymptotic(65).hi().to_bits(),
+            4.759_275_519_090_385_f64.to_bits()
+        );
     }
 
     #[test]
-    fn harmonic_number_matches_high_precision_asymptotic_values() {
+    fn harmonic_asymptotic_matches_high_precision_values() {
         // Each `expected` is the exact sum of reciprocals through `1/n`, rounded once to f64.
         // These sums are close to the midpoint between adjacent f64 values.
         for (n, expected) in [
@@ -211,7 +226,7 @@ mod tests {
             (15_024, 10.194_653_146_065_585), // 10.19465314606558600 (+0.480 ULP)
         ] {
             assert_eq!(
-                harmonic_number(n).hi().to_bits(),
+                harmonic_asymptotic(n).hi().to_bits(),
                 expected.to_bits(),
                 "n={n}"
             );
@@ -227,15 +242,15 @@ mod tests {
 
     #[test]
     fn by_scales_subnormal_values() {
-        // In subnormal steps, `harmonic_number(66) * 66 / 2 * 3885` rounds to 612_105.
+        // In subnormal steps, `H_66 * 66 / 2 * 3885` rounds to 612_105.
         let mut p = [f64::from_bits(3885); 2];
         benjamini_yekutieli(p.iter_mut(), Some(66)).expect("valid p-values");
         assert_eq!(p.map(f64::to_bits), [612_105; 2]);
     }
 
     #[test]
-    fn harmonic_number_stays_within_one_ulp_of_compensated_sum_past_cutoff() {
-        // Use the FastTwoSum reference `sum + comp` to check `harmonic_number(k)`
+    fn harmonic_asymptotic_stays_within_one_ulp_of_compensated_sum_past_cutoff() {
+        // Use the FastTwoSum reference `sum + comp` to check `harmonic_asymptotic(k)`
         // across the asymptotic branch (k = 65..=4096), plus the cutoff boundary k = 64.
         let mut sum = 1.0_f64;
         let mut comp = 0.0_f64;
@@ -245,14 +260,15 @@ mod tests {
             comp += (sum - next) + term;
             sum = next;
             if k == 64 {
-                let ulps = harmonic_number(64)
+                let (num, den) = small_scale_ratio(64);
+                let ulps = (num / (den * 64))
                     .hi()
                     .to_bits()
                     .abs_diff(harmonic_asymptotic(64).hi().to_bits());
                 assert!(ulps <= 1, "cutoff k=64 ulps={ulps}");
             } else if k > 64 {
                 let reference = sum + comp;
-                let got = harmonic_number(k).hi();
+                let got = harmonic_asymptotic(k).hi();
                 let ulps = reference.to_bits().abs_diff(got.to_bits());
                 assert!(
                     ulps <= 1,
