@@ -2,10 +2,10 @@ use core::hash::{Hash, Hasher};
 use core::mem;
 
 use crate::two_float::TwoFloat;
+use crate::utils::apply_sorted_iter;
 use crate::{Error, Float};
 
-use super::benjamini_hochberg::benjamini_hochberg_impl;
-use super::{apply_sorted_iter, min_non_nan, scale_p, upper_bound};
+use super::benjamini_hochberg::benjamini_hochberg_scale;
 
 pub(crate) fn qvalue<'a, T, I>(iter: I, explicit_n: Option<usize>, mode: Pi0) -> Result<(), Error>
 where
@@ -22,23 +22,9 @@ fn qvalue_impl<T: Float>(slots: &mut [&mut T], n: usize, mode: Pi0) {
         return;
     }
     let Some(pi0) = estimate_pi0(slots, n, mode) else {
-        return benjamini_hochberg_impl(slots, n);
+        return benjamini_hochberg_scale(slots, n.into(), 1.0);
     };
-    let scale = pi0 * (n as f64);
-    let lp = slots.len();
-    // Storey (2002): reverse cumulative min of `(p * scale) / rank`, starting
-    // from `pi0.hi()`, where `scale = pi0 * n`.
-    let mut running_min = pi0.hi();
-    let mut bound = upper_bound(running_min);
-    for (step, slot) in slots.iter_mut().rev().enumerate() {
-        let rank = (lp - step) as f64;
-        let p: f64 = (**slot).into();
-        if p * scale.hi() <= bound * rank {
-            running_min = min_non_nan(running_min, scale_p(p, scale, rank.into()));
-            bound = upper_bound(running_min);
-        }
-        **slot = T::from_f64(running_min);
-    }
+    benjamini_hochberg_scale(slots, pi0 * n, pi0.hi());
 }
 
 /// Validated estimator for the proportion of true null hypotheses `pi0` used
@@ -230,7 +216,7 @@ fn count_at_least<T: Float>(sorted: &[&mut T], n: usize, lambda: f64) -> usize {
 #[inline]
 fn pi0_at_lambda(w: usize, n: usize, lambda: f64) -> TwoFloat {
     let one_minus_l = TwoFloat::new_sub(1.0, lambda);
-    (w as f64) / ((n as f64) * one_minus_l)
+    w / (n * one_minus_l)
 }
 
 /// Counts total hypotheses `>= lambda` across the default 19-point grid.
@@ -265,10 +251,10 @@ fn estimate_pi0<T: Float>(sorted: &[&mut T], n: usize, mode: Pi0) -> Option<TwoF
             if counts[LAMBDA_GRID.len() - 1] == 0 {
                 return None;
             }
-            let inv_n = TwoFloat::new_div(1.0, n as f64);
+            let inv_n = TwoFloat::ONE / n;
             let mut pi0_grid = [TwoFloat::ZERO; 19];
             for j in 0..LAMBDA_GRID.len() {
-                pi0_grid[j] = ((counts[j] as f64) * inv_n) * INV_ONE_MINUS_LAMBDA[j];
+                pi0_grid[j] = inv_n * counts[j] * INV_ONE_MINUS_LAMBDA[j];
             }
             let min_pi0 = quantile_10_of_19(pi0_grid);
             let inv_n_cube = inv_n * inv_n * inv_n;
@@ -276,11 +262,10 @@ fn estimate_pi0<T: Float>(sorted: &[&mut T], n: usize, mode: Pi0) -> Option<TwoF
             let mut best_mse = TwoFloat::from(f64::INFINITY);
             let mut best_j = 0_usize;
             for j in 0..LAMBDA_GRID.len() {
-                let w = counts[j] as f64;
+                let w = counts[j];
                 let inv_oml = INV_ONE_MINUS_LAMBDA[j];
                 // Analytical binomial variance without `1 - w / n` cancellation.
-                let var = TwoFloat::new_mul(w, (n - counts[j]) as f64)
-                    * (inv_n_cube * (inv_oml * inv_oml));
+                let var = TwoFloat::from(w) * (n - w) * (inv_n_cube * (inv_oml * inv_oml));
                 let bias = pi0_grid[j] - min_pi0;
                 let mse = var + bias * bias;
                 if mse < best_mse || (mse == best_mse && pi0_grid[j] < pi0_grid[best_j]) {
@@ -366,6 +351,23 @@ mod tests {
         let mut p = [0.2_f64];
         qvalue(p.iter_mut(), None, Pi0::fixed(0.5).expect("valid")).expect("valid p-values");
         assert!((p[0] - 0.1).abs() <= 1e-15);
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn qvalue_keeps_the_full_total_and_tail_counts() {
+        let n = (1_usize << f64::MANTISSA_DIGITS) + 1;
+        // For input 2 * p and pi0 = 0.5, the adjusted value is p * n, just above 0.05.
+        let p = 0.05_f64 * f64::EPSILON / 2.0;
+        let mut fixed = [2.0 * p];
+        qvalue(fixed.iter_mut(), Some(n), Pi0::fixed(0.5).expect("valid")).expect("valid p-value");
+        assert_eq!(fixed[0].to_bits(), 0.05_f64.to_bits() + 1);
+
+        // Only the n implicit ones reach lambda, so the scale is n / (1 - lambda).
+        let mut tail = [p];
+        let mode = Pi0::lambda(f64::EPSILON / 8.0).expect("valid");
+        qvalue(tail.iter_mut(), Some(n + 1), mode).expect("valid p-value");
+        assert_eq!(tail[0].to_bits(), 0.05_f64.to_bits() + 1);
     }
 
     #[test]

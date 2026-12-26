@@ -1,7 +1,8 @@
 use crate::two_float::TwoFloat;
+use crate::utils::apply_sorted_iter;
 use crate::{Error, Float};
 
-use super::{apply_sorted_iter, min_non_nan, scale_p, upper_bound};
+use super::benjamini_hochberg::benjamini_hochberg_scale;
 
 pub(crate) fn benjamini_yekutieli<'a, T, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
 where
@@ -14,24 +15,7 @@ where
 fn benjamini_yekutieli_impl<T: Float>(slots: &mut [&mut T], n: usize) {
     // Keep the correction to the harmonic number through multiplication by n.
     // Rounding it first can change the final adjusted p-value by one step.
-    let scale = harmonic_number(n) * (n as f64);
-
-    let lp = slots.len();
-    let mut running_min = 1.0_f64;
-    let mut bound = upper_bound(running_min);
-    // Benjamini & Yekutieli (2001): reverse cumulative min of `(p * scale) / rank`,
-    // capped at `1.0`, where `scale = harmonic_number(n) * n`.
-    for (step, slot) in slots.iter_mut().rev().enumerate() {
-        if running_min > 0.0_f64 {
-            let rank = (lp - step) as f64;
-            let p: f64 = (**slot).into();
-            if p * scale.hi() <= bound * rank {
-                running_min = min_non_nan(running_min, scale_p(p, scale, rank.into()));
-                bound = upper_bound(running_min);
-            }
-        }
-        **slot = T::from_f64(running_min);
-    }
+    benjamini_hochberg_scale(slots, harmonic_number(n) * n, 1.0);
 }
 
 /// Returns the rounded sum `1 + 1/2 + ... + 1/n` and its correction.
@@ -63,10 +47,10 @@ fn harmonic_asymptotic(n: usize) -> TwoFloat {
     // The second component is the part lost when rounding Euler's constant to f64.
     const GAMMA: TwoFloat = TwoFloat::new_add(0.577_215_664_901_532_9, -4.942_915_152_430_645e-18);
 
-    let x = n as f64;
+    let x = TwoFloat::from(n);
     // Euler–Maclaurin starts with 1/(2n) - 1/(12n^2). Only the smaller
     // terms, starting at 1/(120n^4), are evaluated in a single f64.
-    let inv = TwoFloat::new_div(1.0, x);
+    let inv = TwoFloat::ONE / x;
     let inv2 = inv * inv;
     let inv2_hi = inv2.hi();
     let first = 0.5 * inv;
@@ -74,7 +58,7 @@ fn harmonic_asymptotic(n: usize) -> TwoFloat {
     let rest = inv2_hi
         * inv2_hi
         * (1.0 / 120.0 - inv2_hi * (1.0 / 252.0 - inv2_hi * (1.0 / 240.0 - inv2_hi / 132.0)));
-    TwoFloat::from(x).ln() + GAMMA + (first + second + rest)
+    x.ln() + GAMMA + (first + second + rest)
 }
 
 #[cfg(test)]
@@ -212,6 +196,16 @@ mod tests {
         let mut p = [2.7e-11_f32];
         benjamini_yekutieli(p.iter_mut(), Some(100_000_000)).expect("valid f32");
         assert_eq!(p[0].to_bits(), 0.051_294_32_f32.to_bits());
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn by_keeps_the_full_count_in_the_harmonic_number_and_scale() {
+        // Rounding n in either ln(n) or the final multiplier gives 0.05.
+        let n = (1_usize << f64::MANTISSA_DIGITS) + 89;
+        let mut p = [1.487_675_593_060_804_9e-19_f64];
+        benjamini_yekutieli(p.iter_mut(), Some(n)).expect("valid p-value");
+        assert_eq!(p[0].to_bits(), 0.05_f64.to_bits() + 1);
     }
 
     #[test]

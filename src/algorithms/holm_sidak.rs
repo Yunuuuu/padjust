@@ -1,7 +1,8 @@
+use crate::utils::apply_sorted_iter;
 use crate::{Error, Float};
 
+use super::max_non_nan;
 use super::sidak::sidak_scale;
-use super::{apply_sorted_iter, max_non_nan};
 
 pub(crate) fn holm_sidak<'a, T, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
 where

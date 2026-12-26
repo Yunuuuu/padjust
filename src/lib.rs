@@ -74,6 +74,7 @@ mod algorithms;
 mod error;
 mod float;
 mod two_float;
+mod utils;
 
 pub use crate::algorithms::Pi0;
 pub use crate::error::Error;

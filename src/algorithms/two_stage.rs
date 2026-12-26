@@ -1,14 +1,17 @@
 use crate::two_float::TwoFloat;
+use crate::utils::apply_sorted_iter;
 use crate::{Error, Float};
 
-use super::{apply_sorted_iter, max_non_nan, min_non_nan, scale_p, upper_bound};
+use super::{
+    fused_scale, is_large_usize, max_non_nan, min_non_nan, upper_bound, usize_to_two_float,
+};
 
 pub(crate) fn two_stage_bh<'a, T, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
 where
     T: Float + 'a,
     I: Iterator<Item = &'a mut T>,
 {
-    apply_sorted_iter(iter, explicit_n, two_stage_impl::<T, false>)
+    apply_sorted_iter(iter, explicit_n, two_stage::<T, false>)
 }
 
 pub(crate) fn two_stage_bky<'a, T, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
@@ -16,7 +19,16 @@ where
     T: Float + 'a,
     I: Iterator<Item = &'a mut T>,
 {
-    apply_sorted_iter(iter, explicit_n, two_stage_impl::<T, true>)
+    apply_sorted_iter(iter, explicit_n, two_stage::<T, true>)
+}
+
+fn two_stage<T: Float, const BKY: bool>(slots: &mut [&mut T], n: usize) {
+    // Even if n fits exactly in f64, n - first_rank may not.
+    if is_large_usize(n) {
+        two_stage_impl::<T, BKY, true>(slots, n);
+    } else {
+        two_stage_impl::<T, BKY, false>(slots, n);
+    }
 }
 
 /// Find the smallest significance level that rejects each hypothesis in
@@ -83,8 +95,9 @@ where
 ///
 /// The optimized loop below only moves `first_rank` toward zero, reducing
 /// the scan from `O(n²)` to `O(n)`.
-fn two_stage_impl<T: Float, const BKY: bool>(slots: &mut [&mut T], n: usize) {
-    let nf = n as f64;
+fn two_stage_impl<T: Float, const BKY: bool, const LARGE: bool>(slots: &mut [&mut T], n: usize) {
+    // Every rank and remaining count is at most n.
+    let total = usize_to_two_float::<LARGE>(n);
 
     // Rejecting a larger p-value also rejects every smaller one. Walk
     // backwards so `slots[i]` can reuse `min_level` from later slots.
@@ -93,11 +106,11 @@ fn two_stage_impl<T: Float, const BKY: bool>(slots: &mut [&mut T], n: usize) {
     let mut first_rank = slots.len();
     for i in (0..slots.len()).rev() {
         let p: f64 = (*slots[i]).into();
-        let rank = (i + 1) as f64;
+        let rank = usize_to_two_float::<LARGE>(i + 1);
         // Among implicit trailing ones, rank n gives the smallest ratio (1 / n).
         // Use it when p / rank >= 1 / n, breaking rounded ties with the product error.
-        let (p, rank) = if n > slots.len() && TwoFloat::new_mul(p, nf) >= rank {
-            (1.0, nf)
+        let (p, rank) = if n > slots.len() && p * total >= rank {
+            (1.0, total)
         } else {
             (p, rank)
         };
@@ -105,30 +118,33 @@ fn two_stage_impl<T: Float, const BKY: bool>(slots: &mut [&mut T], n: usize) {
         // Rejecting `i + 1` hypotheses in stage one already covers `slots[i]`.
         // Keeping `first_rank <= i` also ensures `first_p` reads an original p-value.
         first_rank = first_rank.min(i);
-        let mut count = (n - first_rank) as f64;
-        while p * count <= hi_bound * rank {
+        let mut count = n - first_rank;
+        while p * count as f64 <= hi_bound * rank.hi() {
             // Fast-skip steps guaranteed to have `second < min_level <= first`.
-            while first_rank > 0 && p * count < lo_bound * rank {
+            while first_rank > 0 && p * (count as f64) < lo_bound * rank.hi() {
                 let first_p: f64 = (*slots[first_rank - 1]).into();
-                if first_p * nf <= hi_bound * (first_rank as f64) {
+                if first_p * total.hi() <= hi_bound * first_rank as f64 {
                     break;
                 }
                 first_rank -= 1;
-                count = (n - first_rank) as f64;
+                count = n - first_rank;
             }
-            if p * count > hi_bound * rank {
+            if p * count as f64 > hi_bound * rank.hi() {
                 break;
             }
-            let second = stage_alpha::<BKY>(p, count, rank);
+            let second = stage_alpha::<BKY, LARGE>(p, usize_to_two_float::<LARGE>(count), rank);
             if first_rank == 0 || second >= min_level {
                 min_level = min_non_nan(min_level, second);
                 (lo_bound, hi_bound) = ratio_bounds::<BKY>(min_level);
                 break;
             }
             let first_p: f64 = (*slots[first_rank - 1]).into();
-            let first_rank_f = first_rank as f64;
-            if first_p * nf <= hi_bound * first_rank_f {
-                let first = stage_alpha::<BKY>(first_p, nf, first_rank_f);
+            if first_p * total.hi() <= hi_bound * first_rank as f64 {
+                let first = stage_alpha::<BKY, LARGE>(
+                    first_p,
+                    total,
+                    usize_to_two_float::<LARGE>(first_rank),
+                );
                 if first <= second {
                     min_level = min_non_nan(min_level, second);
                     (lo_bound, hi_bound) = ratio_bounds::<BKY>(min_level);
@@ -140,7 +156,7 @@ fn two_stage_impl<T: Float, const BKY: bool>(slots: &mut [&mut T], n: usize) {
                 (lo_bound, hi_bound) = ratio_bounds::<BKY>(min_level);
             }
             first_rank -= 1;
-            count = (n - first_rank) as f64;
+            count = n - first_rank;
         }
         *slots[i] = T::from_f64(min_level);
     }
@@ -162,23 +178,51 @@ fn ratio_bounds<const BKY: bool>(level: f64) -> (f64, f64) {
 /// denominator `rank - p * count` stays positive; for `BH`, callers clamp
 /// against `min_level <= 1.0`.
 #[inline]
-fn stage_alpha<const BKY: bool>(p: f64, count: f64, rank: f64) -> f64 {
+fn stage_alpha<const BKY: bool, const LARGE: bool>(p: f64, count: TwoFloat, rank: TwoFloat) -> f64 {
     let denominator = if BKY {
-        let weighted = TwoFloat::new_mul(p, count);
+        let weighted = p * count;
         let rem = rank - weighted;
         if weighted >= rem {
             return 1.0;
         }
         rem
     } else {
-        rank.into()
+        rank
     };
-    scale_p(p, count.into(), denominator)
+    fused_scale::<LARGE>(p, count, denominator)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{two_stage_bh, two_stage_bky};
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn two_stage_keeps_large_counts_and_implicit_ranks() {
+        let n = (1_usize << f64::MANTISSA_DIGITS) + 1;
+        // The first rejection leaves n - 1 comparisons at the implicit final rank n.
+        let mut bh = [0.0_f64, 1.0];
+        two_stage_bh(bh.iter_mut(), Some(n)).unwrap();
+        assert_eq!(bh[1].to_bits(), 1.0_f64.to_bits() - 1);
+
+        // p * n is just below 1/2. The BKY threshold rounds to 1.
+        let mut bky = [5.551_115_123_125_782e-17_f64];
+        two_stage_bky(bky.iter_mut(), Some(n)).unwrap();
+        assert_eq!(bky[0].to_bits(), 1.0_f64.to_bits());
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn two_stage_bh_keeps_the_remaining_count_when_n_is_exact() {
+        // n fits in f64. Rejecting the five zeros leaves 2^55 + 3 tests,
+        // putting the exact result at rank 8 just below a rounding midpoint.
+        let n = (1_usize << (f64::MANTISSA_DIGITS + 2)) + 8;
+        let third = 1.0_f64 / 3.0;
+        let p = third * f64::EPSILON;
+        let mut bh = [0.0, 0.0, 0.0, 0.0, 0.0, p, p, p];
+        two_stage_bh(bh.iter_mut(), Some(n)).unwrap();
+        assert_eq!(bh[7].to_bits(), third.to_bits());
+    }
 
     #[test]
     fn two_stage_returns_the_smallest_alpha_that_rejects_each_hypothesis() {

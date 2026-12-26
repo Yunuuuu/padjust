@@ -324,17 +324,22 @@ impl From<f64> for TwoFloat {
     }
 }
 
-impl PartialEq<f64> for TwoFloat {
+impl From<usize> for TwoFloat {
     #[inline]
-    fn eq(&self, other: &f64) -> bool {
-        *self == Self::from(*other)
-    }
-}
+    fn from(value: usize) -> Self {
+        // Both halves are exact in f64. Keep the bits lost when their sum rounds,
+        // even when usize::MAX rounds up to 2^64.
+        #[cold]
+        fn split(value: usize) -> TwoFloat {
+            const LOW_MASK: usize = usize::MAX >> (usize::BITS / 2);
+            TwoFloat::new_add((value & !LOW_MASK) as f64, (value & LOW_MASK) as f64)
+        }
 
-impl PartialEq<TwoFloat> for f64 {
-    #[inline]
-    fn eq(&self, other: &TwoFloat) -> bool {
-        TwoFloat::from(*self) == *other
+        if value as u128 <= 1 << f64::MANTISSA_DIGITS {
+            Self::from(value as f64)
+        } else {
+            split(value)
+        }
     }
 }
 
@@ -368,59 +373,80 @@ impl PartialOrd for TwoFloat {
     }
 }
 
-impl PartialOrd<f64> for TwoFloat {
-    #[inline]
-    fn partial_cmp(&self, other: &f64) -> Option<Ordering> {
-        self.partial_cmp(&Self::from(*other))
-    }
+macro_rules! impl_scalar_comparisons {
+    ($scalar:ty) => {
+        impl PartialEq<$scalar> for TwoFloat {
+            #[inline]
+            fn eq(&self, other: &$scalar) -> bool {
+                *self == Self::from(*other)
+            }
+        }
 
-    #[inline]
-    fn lt(&self, other: &f64) -> bool {
-        *self < Self::from(*other)
-    }
+        impl PartialEq<TwoFloat> for $scalar {
+            #[inline]
+            fn eq(&self, other: &TwoFloat) -> bool {
+                TwoFloat::from(*self) == *other
+            }
+        }
 
-    #[inline]
-    fn le(&self, other: &f64) -> bool {
-        *self <= Self::from(*other)
-    }
+        impl PartialOrd<$scalar> for TwoFloat {
+            #[inline]
+            fn partial_cmp(&self, other: &$scalar) -> Option<Ordering> {
+                self.partial_cmp(&Self::from(*other))
+            }
 
-    #[inline]
-    fn gt(&self, other: &f64) -> bool {
-        *self > Self::from(*other)
-    }
+            #[inline]
+            fn lt(&self, other: &$scalar) -> bool {
+                *self < Self::from(*other)
+            }
 
-    #[inline]
-    fn ge(&self, other: &f64) -> bool {
-        *self >= Self::from(*other)
-    }
+            #[inline]
+            fn le(&self, other: &$scalar) -> bool {
+                *self <= Self::from(*other)
+            }
+
+            #[inline]
+            fn gt(&self, other: &$scalar) -> bool {
+                *self > Self::from(*other)
+            }
+
+            #[inline]
+            fn ge(&self, other: &$scalar) -> bool {
+                *self >= Self::from(*other)
+            }
+        }
+
+        impl PartialOrd<TwoFloat> for $scalar {
+            #[inline]
+            fn partial_cmp(&self, other: &TwoFloat) -> Option<Ordering> {
+                TwoFloat::from(*self).partial_cmp(other)
+            }
+
+            #[inline]
+            fn lt(&self, other: &TwoFloat) -> bool {
+                TwoFloat::from(*self) < *other
+            }
+
+            #[inline]
+            fn le(&self, other: &TwoFloat) -> bool {
+                TwoFloat::from(*self) <= *other
+            }
+
+            #[inline]
+            fn gt(&self, other: &TwoFloat) -> bool {
+                TwoFloat::from(*self) > *other
+            }
+
+            #[inline]
+            fn ge(&self, other: &TwoFloat) -> bool {
+                TwoFloat::from(*self) >= *other
+            }
+        }
+    };
 }
 
-impl PartialOrd<TwoFloat> for f64 {
-    #[inline]
-    fn partial_cmp(&self, other: &TwoFloat) -> Option<Ordering> {
-        TwoFloat::from(*self).partial_cmp(other)
-    }
-
-    #[inline]
-    fn lt(&self, other: &TwoFloat) -> bool {
-        TwoFloat::from(*self) < *other
-    }
-
-    #[inline]
-    fn le(&self, other: &TwoFloat) -> bool {
-        TwoFloat::from(*self) <= *other
-    }
-
-    #[inline]
-    fn gt(&self, other: &TwoFloat) -> bool {
-        TwoFloat::from(*self) > *other
-    }
-
-    #[inline]
-    fn ge(&self, other: &TwoFloat) -> bool {
-        TwoFloat::from(*self) >= *other
-    }
-}
+impl_scalar_comparisons!(f64);
+impl_scalar_comparisons!(usize);
 
 impl Neg for TwoFloat {
     type Output = Self;
@@ -464,6 +490,24 @@ impl Add<TwoFloat> for f64 {
     }
 }
 
+impl Add<usize> for TwoFloat {
+    type Output = Self;
+
+    #[inline]
+    fn add(self, rhs: usize) -> Self {
+        self + Self::from(rhs)
+    }
+}
+
+impl Add<TwoFloat> for usize {
+    type Output = TwoFloat;
+
+    #[inline]
+    fn add(self, rhs: TwoFloat) -> TwoFloat {
+        TwoFloat::from(self) + rhs
+    }
+}
+
 impl Sub for TwoFloat {
     type Output = Self;
 
@@ -488,6 +532,24 @@ impl Sub<TwoFloat> for f64 {
     #[inline]
     fn sub(self, rhs: TwoFloat) -> TwoFloat {
         -rhs + self
+    }
+}
+
+impl Sub<usize> for TwoFloat {
+    type Output = Self;
+
+    #[inline]
+    fn sub(self, rhs: usize) -> Self {
+        self - Self::from(rhs)
+    }
+}
+
+impl Sub<TwoFloat> for usize {
+    type Output = TwoFloat;
+
+    #[inline]
+    fn sub(self, rhs: TwoFloat) -> TwoFloat {
+        TwoFloat::from(self) - rhs
     }
 }
 
@@ -516,6 +578,24 @@ impl Mul<TwoFloat> for f64 {
     #[inline]
     fn mul(self, rhs: TwoFloat) -> TwoFloat {
         rhs * self
+    }
+}
+
+impl Mul<usize> for TwoFloat {
+    type Output = Self;
+
+    #[inline]
+    fn mul(self, rhs: usize) -> Self {
+        self * Self::from(rhs)
+    }
+}
+
+impl Mul<TwoFloat> for usize {
+    type Output = TwoFloat;
+
+    #[inline]
+    fn mul(self, rhs: TwoFloat) -> TwoFloat {
+        TwoFloat::from(self) * rhs
     }
 }
 
@@ -552,65 +632,98 @@ impl Div<TwoFloat> for f64 {
     }
 }
 
-impl AddAssign for TwoFloat {
+impl Div<usize> for TwoFloat {
+    type Output = Self;
+
     #[inline]
-    fn add_assign(&mut self, rhs: Self) {
-        *self = *self + rhs;
+    fn div(self, rhs: usize) -> Self {
+        self / Self::from(rhs)
     }
 }
 
-impl AddAssign<f64> for TwoFloat {
+impl Div<TwoFloat> for usize {
+    type Output = TwoFloat;
+
     #[inline]
-    fn add_assign(&mut self, rhs: f64) {
-        *self = *self + rhs;
+    fn div(self, rhs: TwoFloat) -> TwoFloat {
+        TwoFloat::from(self) / rhs
     }
 }
 
-impl SubAssign for TwoFloat {
-    #[inline]
-    fn sub_assign(&mut self, rhs: Self) {
-        *self = *self - rhs;
-    }
+macro_rules! impl_assign {
+    ($rhs:ty) => {
+        impl AddAssign<$rhs> for TwoFloat {
+            #[inline]
+            fn add_assign(&mut self, rhs: $rhs) {
+                *self = *self + rhs;
+            }
+        }
+
+        impl SubAssign<$rhs> for TwoFloat {
+            #[inline]
+            fn sub_assign(&mut self, rhs: $rhs) {
+                *self = *self - rhs;
+            }
+        }
+
+        impl MulAssign<$rhs> for TwoFloat {
+            #[inline]
+            fn mul_assign(&mut self, rhs: $rhs) {
+                *self = *self * rhs;
+            }
+        }
+
+        impl DivAssign<$rhs> for TwoFloat {
+            #[inline]
+            fn div_assign(&mut self, rhs: $rhs) {
+                *self = *self / rhs;
+            }
+        }
+    };
 }
 
-impl SubAssign<f64> for TwoFloat {
-    #[inline]
-    fn sub_assign(&mut self, rhs: f64) {
-        *self = *self - rhs;
-    }
-}
-
-impl MulAssign for TwoFloat {
-    #[inline]
-    fn mul_assign(&mut self, rhs: Self) {
-        *self = *self * rhs;
-    }
-}
-
-impl MulAssign<f64> for TwoFloat {
-    #[inline]
-    fn mul_assign(&mut self, rhs: f64) {
-        *self = *self * rhs;
-    }
-}
-
-impl DivAssign for TwoFloat {
-    #[inline]
-    fn div_assign(&mut self, rhs: Self) {
-        *self = *self / rhs;
-    }
-}
-
-impl DivAssign<f64> for TwoFloat {
-    #[inline]
-    fn div_assign(&mut self, rhs: f64) {
-        *self = *self / rhs;
-    }
-}
+impl_assign!(TwoFloat);
+impl_assign!(f64);
+impl_assign!(usize);
 
 #[cfg(test)]
 mod tests {
     use super::TwoFloat;
+
+    #[test]
+    fn usize_arithmetic_preserves_operand_order_and_residuals() {
+        let half = TwoFloat::from(0.5);
+        let n = usize::MAX;
+        let count = TwoFloat::from(n);
+        assert_eq!(count, n);
+        assert_eq!(n, count);
+        assert_eq!(half + n, n + half);
+        assert_eq!(n - half, -(half - n));
+        assert_eq!(half * n, n * half);
+        assert_eq!(n / half, count * 2.0);
+        assert_eq!(half / 2_usize, 0.25);
+
+        let mut value = half;
+        value += n;
+        assert!(value > n);
+        value -= n;
+        assert_eq!(value, half);
+        value *= n;
+        assert_eq!(value, count / 2.0);
+        value /= n;
+        assert_eq!(value, half);
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn usize_conversion_keeps_both_signs_of_the_rounding_error() {
+        let limit = 1_usize << f64::MANTISSA_DIGITS;
+        assert_eq!(TwoFloat::from(limit + 1) - limit, 1.0);
+        assert_eq!(TwoFloat::from(limit + 3) - (limit + 4), -1.0);
+        let max = TwoFloat::from(usize::MAX);
+        assert_eq!(max.hi().to_bits(), 2.0_f64.powi(64).to_bits());
+        assert_eq!(max.lo().to_bits(), (-1.0_f64).to_bits());
+    }
 
     #[test]
     fn arithmetic_preserves_rounding_residuals() {
@@ -620,6 +733,10 @@ mod tests {
         assert_eq!(sum.hi().to_bits(), 1.0_f64.to_bits());
         assert_eq!(sum.lo().to_bits(), 1e-20_f64.to_bits());
         assert_eq!((sum - 1.0).hi().to_bits(), 1e-20_f64.to_bits());
+        assert_eq!(1.0 - sum, -1e-20);
+        assert_eq!(2.0 * sum, TwoFloat::new(2.0, 2e-20));
+        assert_eq!(sum / 2.0, TwoFloat::new(0.5, 5e-21));
+        assert_eq!(1.0 / sum, TwoFloat::new(1.0, -1e-20));
 
         let prod = TwoFloat::new_mul(0.3, 10.0);
         assert!(prod < 3.0);
@@ -687,6 +804,13 @@ mod tests {
         assert_order_consistent(1.0, below, Some(Ordering::Greater));
         assert_order_consistent(1.0, above, Some(Ordering::Less));
         assert_order_consistent(1.0, exact, Some(Ordering::Equal));
+
+        assert_order_consistent(below, 1_usize, Some(Ordering::Less));
+        assert_order_consistent(1_usize, above, Some(Ordering::Less));
+        assert_order_consistent(exact, 1_usize, Some(Ordering::Equal));
+        assert_order_consistent(1_usize, exact, Some(Ordering::Equal));
+        assert_order_consistent(nan, 1_usize, None);
+        assert_order_consistent(1_usize, nan, None);
 
         assert_order_consistent(nan, exact, None);
         assert_order_consistent(exact, nan, None);

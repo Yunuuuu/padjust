@@ -1,9 +1,13 @@
 use alloc::vec::Vec;
 
+use crate::utils::apply_sorted_iter;
 use crate::{Error, Float};
 
 use super::hochberg::hochberg_impl;
-use super::{apply_sorted_iter, clamp_one, max_non_nan, min_non_nan, scale_p, upper_bound};
+use super::{
+    clamp_one, fused_mul_usize, fused_scale, is_large_usize, max_non_nan, min_non_nan, upper_bound,
+    usize_to_two_float,
+};
 
 pub(crate) fn hommel<'a, T, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
 where
@@ -33,16 +37,20 @@ fn hommel_impl<T: Float>(slots: &mut [&mut T], n: usize) {
         return;
     }
     if n == 2 {
-        hochberg_impl(slots, n);
+        hochberg_impl::<T, false>(slots, n);
         return;
     }
 
     // If the step exceeds usize::MAX, no slice can reach the first step.
     let radius = usize::try_from(RADIUS_STEP).map_or(0, |step| (slots.len() - 1) / step);
-    hommel_with_radius(slots, n, radius);
+    if is_large_usize(n) {
+        hommel_with_radius::<T, true>(slots, n, radius);
+    } else {
+        hommel_with_radius::<T, false>(slots, n, radius);
+    }
 }
 
-fn hommel_with_radius<T: Float>(slots: &mut [&mut T], n: usize, radius: usize) {
+fn hommel_with_radius<T: Float, const LARGE: bool>(slots: &mut [&mut T], n: usize, radius: usize) {
     let lp = slots.len();
     let pad = n - lp;
 
@@ -71,14 +79,16 @@ fn hommel_with_radius<T: Float>(slots: &mut [&mut T], n: usize, radius: usize) {
             // For window size `j = n - m`, find `min (j * p) / denom` over
             // candidate ranks `x`, with `p = slots[x - 1]` and `denom = x - m`.
             let m = lp - idx - 1;
-            let j = (n - m) as f64;
+            let j = n - m;
             let mut best = p_max;
             let mut bound = upper_bound(best);
             for x in lo.max(m + 1)..=hi {
                 let p: f64 = (*slots[x - 1]).into();
-                let denom = (x - m) as f64;
-                if j * p <= bound * denom {
-                    best = min_non_nan(best, scale_p(p, j.into(), denom.into()));
+                let denom = x - m;
+                if p * j as f64 <= bound * denom as f64 {
+                    let num = usize_to_two_float::<LARGE>(j);
+                    let den = usize_to_two_float::<LARGE>(denom);
+                    best = min_non_nan(best, fused_scale::<LARGE>(p, num, den));
                     bound = upper_bound(best);
                 }
             }
@@ -146,16 +156,17 @@ fn hommel_with_radius<T: Float>(slots: &mut [&mut T], n: usize, radius: usize) {
     let mut suffix_max = 0.0_f64;
     for slot in slots.iter_mut() {
         let val: f64 = (**slot).into();
+        let mut scaled = fused_mul_usize::<LARGE>(val, pad + suffix_start);
         while suffix_start > 0 {
             let cap = caps[suffix_start - 1];
-            let j = (pad + suffix_start) as f64;
-            if j * val <= cap {
+            if scaled <= cap {
                 break;
             }
             suffix_max = max_non_nan(suffix_max, cap);
             suffix_start -= 1;
+            scaled = fused_mul_usize::<LARGE>(val, pad + suffix_start);
         }
-        let adjusted = max_non_nan((pad + suffix_start) as f64 * val, suffix_max);
+        let adjusted = max_non_nan(scaled, suffix_max);
         **slot = T::from_f64(clamp_one(adjusted));
     }
 }
@@ -188,7 +199,7 @@ mod tests {
             let start = n - j;
             let mut best = sorted[n - 1].1; // r = j
             for r in 1..j {
-                best = best.min(scale_p(
+                best = best.min(fused_scale::<false>(
                     sorted[start + r - 1].1,
                     jf.into(),
                     (r as f64).into(),
@@ -301,7 +312,7 @@ mod tests {
                 let mut got = input.to_vec();
                 let mut slots: Vec<&mut f64> = got.iter_mut().collect();
                 slots.sort_unstable_by_key(|s| (**s).abs().to_bits());
-                hommel_with_radius(&mut slots, n, radius);
+                hommel_with_radius::<_, false>(&mut slots, n, radius);
 
                 for (i, (&g, &e)) in got.iter().zip(&expected).enumerate() {
                     assert_eq!(

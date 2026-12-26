@@ -1,21 +1,30 @@
+use crate::utils::{apply_unsorted_iter, apply_unsorted_slice};
 use crate::{Error, Float};
 
-use super::{apply_unsorted_iter, apply_unsorted_slice, clamp_one};
+use super::{clamp_one, fused_mul_usize, is_large_usize};
 
 pub(crate) fn bonferroni<T: Float>(p: &mut [T], explicit_n: Option<usize>) -> Result<(), Error> {
     apply_unsorted_slice(p, explicit_n, |p, n, n_non_nan| {
-        if n_non_nan == p.len() {
-            for x in p.iter_mut() {
-                bonferroni_scale_element(x, n);
-            }
+        if is_large_usize(n) {
+            bonferroni_slice_impl::<T, true>(p, n, n_non_nan);
         } else {
-            for x in p.iter_mut() {
-                if !x.is_nan() {
-                    bonferroni_scale_element(x, n);
-                }
-            }
+            bonferroni_slice_impl::<T, false>(p, n, n_non_nan);
         }
     })
+}
+
+fn bonferroni_slice_impl<T: Float, const LARGE: bool>(p: &mut [T], n: usize, n_non_nan: usize) {
+    if n_non_nan == p.len() {
+        for x in p.iter_mut() {
+            bonferroni_scale_element::<T, LARGE>(x, n);
+        }
+    } else {
+        for x in p.iter_mut() {
+            if !x.is_nan() {
+                bonferroni_scale_element::<T, LARGE>(x, n);
+            }
+        }
+    }
 }
 
 pub(crate) fn bonferroni_iter<'a, T, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
@@ -24,16 +33,24 @@ where
     I: Iterator<Item = &'a mut T>,
 {
     apply_unsorted_iter(iter, explicit_n, |slots, n| {
-        for slot in slots {
-            bonferroni_scale_element(*slot, n);
+        if is_large_usize(n) {
+            bonferroni_iter_impl::<T, true>(slots, n);
+        } else {
+            bonferroni_iter_impl::<T, false>(slots, n);
         }
     })
 }
 
+fn bonferroni_iter_impl<T: Float, const LARGE: bool>(slots: &mut [&mut T], n: usize) {
+    for slot in slots {
+        bonferroni_scale_element::<T, LARGE>(*slot, n);
+    }
+}
+
 #[inline]
-fn bonferroni_scale_element<T: Float>(p: &mut T, n: usize) {
+fn bonferroni_scale_element<T: Float, const LARGE: bool>(p: &mut T, n: usize) {
     let value: f64 = (*p).into();
-    *p = T::from_f64(clamp_one(value * n as f64));
+    *p = T::from_f64(clamp_one(fused_mul_usize::<LARGE>(value, n)));
 }
 
 #[cfg(test)]

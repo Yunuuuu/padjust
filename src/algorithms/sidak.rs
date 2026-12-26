@@ -1,7 +1,6 @@
 use crate::two_float::TwoFloat;
+use crate::utils::{apply_unsorted_iter, apply_unsorted_slice};
 use crate::{Error, Float};
-
-use super::{apply_unsorted_iter, apply_unsorted_slice};
 
 // Since `(1 - p)^exp <= e^(-p * exp)` and `e^(-37.5) < 2^-54 = 0.5 * ulp(1.0-)`,
 // any input with `p * exp > 37.5` rounds to `1.0` in `f64`.

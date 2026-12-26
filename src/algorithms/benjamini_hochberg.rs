@@ -1,27 +1,50 @@
+use crate::two_float::TwoFloat;
+use crate::utils::apply_sorted_iter;
 use crate::{Error, Float};
 
-use super::{apply_sorted_iter, min_non_nan, scale_p, upper_bound};
+use super::{
+    fused_scale, is_large_two_float, is_large_usize, min_non_nan, upper_bound, usize_to_two_float,
+};
 
 pub(crate) fn benjamini_hochberg<'a, T, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
 where
     T: Float + 'a,
     I: Iterator<Item = &'a mut T>,
 {
-    apply_sorted_iter(iter, explicit_n, benjamini_hochberg_impl)
+    apply_sorted_iter(iter, explicit_n, |slots, n| {
+        benjamini_hochberg_scale(slots, n.into(), 1.0);
+    })
 }
 
-pub(super) fn benjamini_hochberg_impl<T: Float>(slots: &mut [&mut T], n: usize) {
+/// Reverse cumulative minimum of `(p * scale) / rank`, capped at `initial_min`.
+/// Shared by BH (`scale = n`, `cap = 1`), BY (`scale = H_n * n`, `cap = 1`),
+/// and Storey's q-value (`scale = pi0 * n`, `cap = pi0`).
+pub(super) fn benjamini_hochberg_scale<T: Float>(
+    slots: &mut [&mut T],
+    scale: TwoFloat,
+    initial_min: f64,
+) {
+    if is_large_two_float(scale) || is_large_usize(slots.len()) {
+        benjamini_hochberg_scale_impl::<T, true>(slots, scale, initial_min);
+    } else {
+        benjamini_hochberg_scale_impl::<T, false>(slots, scale, initial_min);
+    }
+}
+
+fn benjamini_hochberg_scale_impl<T: Float, const LARGE: bool>(
+    slots: &mut [&mut T],
+    scale: TwoFloat,
+    mut running_min: f64,
+) {
     let lp = slots.len();
-    let nf = n as f64;
-    let mut running_min = 1.0_f64;
     let mut bound = upper_bound(running_min);
-    // Benjamini & Hochberg (1995): reverse cumulative min of `(p * nf) / rank`, capped at `1.0`.
     for (step, slot) in slots.iter_mut().rev().enumerate() {
         if running_min > 0.0_f64 {
-            let rank = (lp - step) as f64;
+            let rank = lp - step;
             let p: f64 = (**slot).into();
-            if p * nf <= bound * rank {
-                running_min = min_non_nan(running_min, scale_p(p, nf.into(), rank.into()));
+            if p * scale.hi() <= bound * rank as f64 {
+                let denom = usize_to_two_float::<LARGE>(rank);
+                running_min = min_non_nan(running_min, fused_scale::<LARGE>(p, scale, denom));
                 bound = upper_bound(running_min);
             }
         }

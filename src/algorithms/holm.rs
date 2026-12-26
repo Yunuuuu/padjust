@@ -1,23 +1,32 @@
+use crate::utils::apply_sorted_iter;
 use crate::{Error, Float};
 
-use super::{apply_sorted_iter, clamp_one, max_non_nan};
+use super::{clamp_one, fused_mul_usize, is_large_usize, max_non_nan};
 
 pub(crate) fn holm<'a, T, I>(iter: I, explicit_n: Option<usize>) -> Result<(), Error>
 where
     T: Float + 'a,
     I: Iterator<Item = &'a mut T>,
 {
-    apply_sorted_iter(iter, explicit_n, holm_impl)
+    apply_sorted_iter(iter, explicit_n, |slots, n| {
+        if is_large_usize(n) {
+            holm_impl::<T, true>(slots, n);
+        } else {
+            holm_impl::<T, false>(slots, n);
+        }
+    })
 }
 
-fn holm_impl<T: Float>(slots: &mut [&mut T], n: usize) {
+fn holm_impl<T: Float, const LARGE: bool>(slots: &mut [&mut T], n: usize) {
     // Holm (1979): step-down cumulative max of `factor * p` (`factor = n - step`), capped at `1.0`.
     let mut running_max = 0.0_f64;
     for (step, slot) in slots.iter_mut().enumerate() {
         if running_max < 1.0 {
-            let factor = (n - step) as f64;
             let p: f64 = (**slot).into();
-            running_max = max_non_nan(running_max, clamp_one(factor * p));
+            running_max = max_non_nan(
+                running_max,
+                clamp_one(fused_mul_usize::<LARGE>(p, n - step)),
+            );
         }
         **slot = T::from_f64(running_max);
     }
